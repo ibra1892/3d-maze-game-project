@@ -35,6 +35,12 @@ public class GameResultManager : MonoBehaviour
     [Tooltip("Süre dolunca gizlenecek oyun içi HUD (Opsiyonel)")]
     public GameObject inGameHUD;
 
+    [Header("End of Game Lobby")]
+    [Tooltip("Oyun bitince sonuç ve sıralamanın gösterildiği sahne")]
+    public string lobbySceneName = "MainMenu";
+    [Tooltip("Oyuncu bir tuşa basmazsa bu kadar saniye sonra sıralama ekranına geçilir")]
+    public float lobbyAutoContinueSeconds = 15f;
+
     [Header("Tracking Metrics (For Evaluation)")]
     [SerializeField] private int failedAttempts = 0;
     [SerializeField] private int hintsUsed = 0;
@@ -211,7 +217,8 @@ public class GameResultManager : MonoBehaviour
 
     // --- RESULT SUBMISSION ---
 
-    // Oyun bitince (kazanma veya süre dolması) çağrılır. Skoru ve ölçütleri sunucuya gönderir.
+    // Oyun bitince (kazanma veya süre dolması) çağrılır. Skoru ve ölçütleri sunucuya gönderir,
+    // sonra oyuncuyu sonuç + sıralama ekranına (lobi) götürür.
     // statusText verilirse, sonuç panelinin altına "kaydedildi / kaydedilemedi" satırı eklenir.
     public void SubmitResult(bool won, TextMeshProUGUI statusText)
     {
@@ -219,31 +226,46 @@ public class GameResultManager : MonoBehaviour
         resultSubmitted = true;
 
         QuestionManager qm = QuestionManager.instance;
-        if (qm == null || string.IsNullOrEmpty(qm.RoomCode))
-        {
-            Debug.LogWarning("[GameResultManager] Odaya bağlı değil, sonuç gönderilmedi.");
-            return;
-        }
-
-        if (!GameSession.IsLoggedIn)
-        {
-            Debug.LogWarning("[GameResultManager] Öğrenci girişi yok (sahne menüsüz başlatıldı), sonuç gönderilmedi.");
-            AppendStatus(statusText, "Giriş yapılmadığı için sonuç kaydedilmedi.", true);
-            return;
-        }
-
         float elapsed = Mathf.Clamp(totalTimeInSeconds - remainingTime, 0f, totalTimeInSeconds);
 
         ScoreRequest payload = new ScoreRequest
         {
             duration_seconds = Mathf.RoundToInt(elapsed),
             solved_question_count = correctAnswersCount,
-            total_question_count = qm.TotalDoorCount,
+            total_question_count = qm != null ? qm.TotalDoorCount : correctAnswersCount,
             won = won,
             score = Mathf.Round(CalculateFinalScore() * 10f) / 10f, // ekrandaki gibi tek ondalık
             failed_attempts = failedAttempts,
             hints_used = hintsUsed
         };
+
+        // Lobi ekranı sonucu buradan okur
+        GameSession.LastResult = new GameSession.GameResult
+        {
+            RoomCode = qm != null ? qm.RoomCode : "",
+            Won = payload.won,
+            Score = payload.score,
+            SolvedQuestionCount = payload.solved_question_count,
+            TotalQuestionCount = payload.total_question_count,
+            DurationSeconds = payload.duration_seconds,
+            FailedAttempts = payload.failed_attempts,
+            HintsUsed = payload.hints_used,
+            Saved = false
+        };
+
+        if (qm == null || string.IsNullOrEmpty(qm.RoomCode))
+        {
+            Debug.LogWarning("[GameResultManager] Odaya bağlı değil, sonuç gönderilmedi.");
+            StartCoroutine(GoToLobbyRoutine(statusText, "Odaya bağlı olunmadığı için sonuç kaydedilmedi.", true));
+            return;
+        }
+
+        if (!GameSession.IsLoggedIn)
+        {
+            Debug.LogWarning("[GameResultManager] Öğrenci girişi yok (sahne menüsüz başlatıldı), sonuç gönderilmedi.");
+            StartCoroutine(GoToLobbyRoutine(statusText, "Giriş yapılmadığı için sonuç kaydedilmedi.", true));
+            return;
+        }
 
         string url = qm.serverUrl.TrimEnd('/') + "/api/rooms/" + UnityWebRequest.EscapeURL(qm.RoomCode) + "/scores";
         StartCoroutine(SubmitResultRoutine(url, JsonUtility.ToJson(payload), statusText));
@@ -252,6 +274,9 @@ public class GameResultManager : MonoBehaviour
     private IEnumerator SubmitResultRoutine(string url, string json, TextMeshProUGUI statusText)
     {
         AppendStatus(statusText, "Sonuç kaydediliyor...", false);
+
+        string message;
+        bool isError;
 
         // Oyun bittiğinde Time.timeScale = 0 olsa da web isteği normal şekilde tamamlanır.
         using (UnityWebRequest request = new UnityWebRequest(url, "POST"))
@@ -267,17 +292,42 @@ public class GameResultManager : MonoBehaviour
             if (request.result == UnityWebRequest.Result.Success)
             {
                 Debug.Log("[GameResultManager] Sonuç kaydedildi: " + json);
-                AppendStatus(statusText, "Sonucun öğretmenine iletildi.", false);
+                if (GameSession.LastResult != null) GameSession.LastResult.Saved = true;
+                message = "Sonucun öğretmenine iletildi.";
+                isError = false;
             }
             else
             {
                 Debug.LogWarning($"[GameResultManager] Sonuç gönderilemedi ({request.responseCode}): {request.error} {request.downloadHandler?.text}");
                 string reason = request.responseCode == 0 ? "sunucuya ulaşılamadı"
                               : request.responseCode == 401 ? "oturumun süresi dolmuş, tekrar giriş yap"
+                              : request.responseCode == 403 ? "oda kapanmış"
                               : "sunucu kabul etmedi";
-                AppendStatus(statusText, "Sonuç kaydedilemedi (" + reason + ").", true);
+                message = "Sonuç kaydedilemedi (" + reason + ").";
+                isError = true;
             }
         }
+
+        yield return GoToLobbyRoutine(statusText, message, isError);
+    }
+
+    // Sonuç panelinde kısa bir süre bekler; oyuncu bir tuşa basınca (veya süre dolunca) sıralama ekranına geçer.
+    private IEnumerator GoToLobbyRoutine(TextMeshProUGUI statusText, string message, bool isError)
+    {
+        AppendStatus(statusText, message + "\n<color=#3E1F07>Sıralamayı görmek için bir tuşa bas...</color>", isError);
+
+        // Oyunu bitiren tuş (E) hemen ekranı geçmesin
+        yield return new WaitForSecondsRealtime(1.2f);
+
+        float waited = 0f;
+        while (waited < lobbyAutoContinueSeconds && !Input.anyKeyDown)
+        {
+            waited += Time.unscaledDeltaTime;
+            yield return null;
+        }
+
+        Time.timeScale = 1f;
+        SceneManager.LoadScene(lobbySceneName);
     }
 
     // Sonuç paneline durum satırı ekler; önceki durum satırının yerine yazar.

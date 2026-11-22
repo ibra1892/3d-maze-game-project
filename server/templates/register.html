@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Öğrenci Kaydı · Maze Game{% endblock %}
+{% block page_name %}Öğrenci Kaydı{% endblock %}
+
+{% block content %}
+<div class="center-page">
+  <section class="panel">
+    <h2>Hesap Oluştur</h2>
+    <p class="lead">Hesabını açtıktan sonra oyunda bu e-posta ve şifreyle giriş yapabilirsin.</p>
+
+    <form id="register-form" novalidate>
+      <div class="row">
+        <div class="field">
+          <label for="first-name">Ad</label>
+          <input id="first-name" name="first_name" required maxlength="40" autocomplete="given-name">
+        </div>
+        <div class="field">
+          <label for="last-name">Soyad</label>
+          <input id="last-name" name="last_name" required maxlength="40" autocomplete="family-name">
+        </div>
+      </div>
+      <div class="field">
+        <label for="email">E-posta</label>
+        <input id="email" name="email" type="email" required autocomplete="email">
+      </div>
+      <div class="field">
+        <label for="password">Şifre</label>
+        <input id="password" name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
+        <p class="helper">En az 8 karakter.</p>
+      </div>
+      <div class="field">
+        <label for="password-confirm">Şifre Tekrarı</label>
+        <input id="password-confirm" name="password_confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
+      </div>
+      <label class="check"><input id="show-password" type="checkbox"> Şifreleri göster</label>
+      <button class="btn block" type="submit">Hesap Oluştur</button>
+    </form>
+    <p id="message" class="message" role="status"></p>
+
+    <p class="links"><a href="/sifre-sifirla">Şifreni mi unuttun?</a></p>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const form = document.getElementById("register-form");
+  const message = document.getElementById("message");
+  const password = document.getElementById("password");
+  const passwordConfirm = document.getElementById("password-confirm");
+
+  function show(text, isError) {
+    message.textContent = text;
+    message.className = isError ? "message error" : "message";
+  }
+
+  document.getElementById("show-password").addEventListener("change", (event) => {
+    const type = event.target.checked ? "text" : "password";
+    password.type = type;
+    passwordConfirm.type = type;
+  });
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!form.checkValidity()) {
+      show("Lütfen bütün alanları doldurun (şifre en az 8 karakter).", true);
+      return;
+    }
+    if (password.value !== passwordConfirm.value) {
+      show("Şifreler birbiriyle eşleşmiyor.", true);
+      return;
+    }
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    show("Hesap açılıyor...", false);
+    try {
+      const response = await fetch("/api/students/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.fromEntries(new FormData(form))),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || "Bir sorun oluştu.");
+      form.reset();
+      password.type = passwordConfirm.type = "password";
+      show(`Hesabın açıldı, ${body.student.first_name}! Oyunu açıp ${body.student.email} ile giriş yapabilirsin.`, false);
+    } catch (err) {
+      show(err.message === "Failed to fetch" ? "Sunucuya ulaşılamadı." : err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+{% endblock %}

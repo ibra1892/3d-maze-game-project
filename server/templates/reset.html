@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% block title %}Şifre Sıfırlama · Maze Game{% endblock %}
+{% block page_name %}Şifre Sıfırlama{% endblock %}
+
+{% block content %}
+<div class="center-page">
+  <section class="panel">
+    <h2>Şifreni Sıfırla</h2>
+
+    <form id="request-form" novalidate>
+      <p class="lead">Hesabının e-posta adresini yaz, sana 6 haneli bir kod gönderelim.</p>
+      <div class="field">
+        <label for="email">E-posta</label>
+        <input id="email" type="email" required autocomplete="email">
+      </div>
+      <button class="btn block" type="submit">Kod Gönder</button>
+      <p class="helper" style="text-align:center; margin-top:12px;"><a href="#" id="have-code">Kodum zaten var</a></p>
+    </form>
+
+    <form id="reset-form" hidden novalidate>
+      <p class="lead">E-postana gelen kodu ve yeni şifreni yaz. Kod 15 dakika geçerli.</p>
+      <div class="field">
+        <label for="code">Onay Kodu</label>
+        <input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required>
+      </div>
+      <div class="field">
+        <label for="password">Yeni Şifre</label>
+        <input id="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
+        <p class="helper">En az 8 karakter.</p>
+      </div>
+      <div class="field">
+        <label for="password-confirm">Yeni Şifre Tekrarı</label>
+        <input id="password-confirm" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
+      </div>
+      <label class="check"><input id="show-password" type="checkbox"> Şifreleri göster</label>
+      <div class="actions">
+        <button class="btn" type="submit" style="flex:1">Şifreyi Değiştir</button>
+        <button class="btn secondary" type="button" id="back">Geri</button>
+      </div>
+    </form>
+
+    <p id="message" class="message" role="status"></p>
+    <p class="links"><a href="/kayit">Hesabın yok mu? Kayıt ol</a></p>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const requestForm = document.getElementById("request-form");
+  const resetForm = document.getElementById("reset-form");
+  const email = document.getElementById("email");
+  const message = document.getElementById("message");
+  const password = document.getElementById("password");
+  const passwordConfirm = document.getElementById("password-confirm");
+
+  function show(text, isError) {
+    message.textContent = text;
+    message.className = isError ? "message error" : "message";
+  }
+
+  function showStep(step) {
+    requestForm.hidden = step !== "request";
+    resetForm.hidden = step !== "reset";
+  }
+
+  async function postJson(path, payload) {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await response.json().catch(() => ({}));
+    return { ok: response.ok, body };
+  }
+
+  function emailIsValid() {
+    if (email.checkValidity() && email.value.trim()) return true;
+    show("Geçerli bir e-posta adresi yaz.", true);
+    email.focus();
+    return false;
+  }
+
+  requestForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!emailIsValid()) return;
+    const button = requestForm.querySelector("button[type=submit]");
+    button.disabled = true;
+    show("Kod gönderiliyor...", false);
+    try {
+      const { ok, body } = await postJson("/api/students/forgot-password", { email: email.value.trim() });
+      if (!ok) throw new Error(body.error || "Bir sorun oluştu.");
+      showStep("reset");
+      show(body.message, false);
+      document.getElementById("code").focus();
+    } catch (err) {
+      show(err.message === "Failed to fetch" ? "Sunucuya ulaşılamadı." : err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.getElementById("have-code").addEventListener("click", (event) => {
+    event.preventDefault();
+    if (!emailIsValid()) return;
+    show("", false);
+    showStep("reset");
+  });
+
+  document.getElementById("back").addEventListener("click", () => {
+    show("", false);
+    showStep("request");
+  });
+
+  document.getElementById("show-password").addEventListener("change", (event) => {
+    const type = event.target.checked ? "text" : "password";
+    password.type = type;
+    passwordConfirm.type = type;
+  });
+
+  resetForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!resetForm.checkValidity()) {
+      show("Kodu ve en az 8 karakterlik yeni şifreni yaz.", true);
+      return;
+    }
+    if (password.value !== passwordConfirm.value) {
+      show("Şifreler birbiriyle eşleşmiyor.", true);
+      return;
+    }
+    try {
+      const { ok, body } = await postJson("/api/students/reset-password", {
+        email: email.value.trim(),
+        code: document.getElementById("code").value.trim(),
+        password: password.value,
+        password_confirm: passwordConfirm.value,
+      });
+      if (!ok) throw new Error(body.error || "Bir sorun oluştu.");
+      resetForm.reset();
+      password.type = passwordConfirm.type = "password";
+      showStep("request");
+      show(body.message + " Oyunu açıp yeni şifrenle giriş yapabilirsin.", false);
+    } catch (err) {
+      show(err.message === "Failed to fetch" ? "Sunucuya ulaşılamadı." : err.message, true);
+    }
+  });
+</script>
+{% endblock %}

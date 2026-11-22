@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Globalization;
 using System.Text;
 using TMPro;
 using UnityEngine;
@@ -61,18 +62,35 @@ public class MainMenu : MonoBehaviour
     {
         public int rank;
         public string player_name;
+        public float score;
         public int solved_question_count;
         public int total_question_count;
         public int duration_seconds;
         public bool won;
+        public bool is_me;
     }
 
     [Serializable]
     public class LeaderboardResponse
     {
         public string room_code;
+        public int player_count;
         public LeaderboardEntry[] entries;
     }
+
+    // Sent by the server when the room is outside its opening window (HTTP 403).
+    [Serializable]
+    public class RoomClosedResponse
+    {
+        public string error;
+        public string status;     // "not_started" or "ended"
+        public string starts_at;
+        public string ends_at;
+    }
+
+    [Header("Lobi (Oyun Sonu Ekranı)")]
+    [Tooltip("Sonuç ekranındaki sıralama bu kadar saniyede bir yenilenir (diğer öğrenciler bitirdikçe)")]
+    public float lobbyRefreshSeconds = 10f;
 
     // --- ORTAÇAĞ RENK PALETİ ---
     private static readonly Color HeaderMaroonColor = new Color32(110, 20, 20, 255);    // Mühür kırmızısı
@@ -88,6 +106,7 @@ public class MainMenu : MonoBehaviour
     private GameObject loginPanel;
     private GameObject menuPanel;
     private GameObject leaderboardPanel;
+    private GameObject resultPanel;
 
     private TMP_InputField emailInput;
     private TMP_InputField passwordInput;
@@ -98,6 +117,11 @@ public class MainMenu : MonoBehaviour
     private TextMeshProUGUI welcomeLabel;
     private TextMeshProUGUI leaderboardTitle;
     private TextMeshProUGUI leaderboardBody;
+    private TextMeshProUGUI resultTitle;
+    private TextMeshProUGUI resultSummary;
+    private TextMeshProUGUI resultBoard;
+    private TextMeshProUGUI resultMessage;
+    private Coroutine lobbyRefreshRoutine;
 
     private TextMeshProUGUI showPasswordLabel;
     private bool passwordVisible;
@@ -118,6 +142,20 @@ public class MainMenu : MonoBehaviour
 
     void Start()
     {
+        // Coming back from the game scene: the student is still logged in
+        if (GameSession.IsLoggedIn)
+        {
+            if (GameSession.LastResult != null)
+            {
+                EnterLobby();
+            }
+            else
+            {
+                ShowMenu();
+            }
+            return;
+        }
+
         string savedToken = PlayerPrefs.GetString(TokenPrefsKey, "");
 
         if (!string.IsNullOrEmpty(savedToken))
@@ -222,8 +260,23 @@ public class MainMenu : MonoBehaviour
         PlayerPrefs.SetString(TokenPrefsKey, token);
         PlayerPrefs.Save();
 
+        ShowMenu();
+    }
+
+    private void ShowMenu()
+    {
         welcomeLabel.text = "Hoş Geldin, " + GameSession.PlayerName;
-        SetMessage(menuMessage, "", false);
+
+        // e.g. "Bu oda şu an kapalı." when the game scene could not load the room
+        bool hasNotice = !string.IsNullOrEmpty(GameSession.MenuNotice);
+        SetMessage(menuMessage, hasNotice ? GameSession.MenuNotice : "", hasNotice);
+        GameSession.MenuNotice = "";
+
+        if (roomCodeInput.text.Length == 0 && !string.IsNullOrEmpty(GameSession.RoomCode))
+        {
+            roomCodeInput.text = GameSession.RoomCode;
+        }
+
         ShowPanel(menuPanel);
     }
 
@@ -235,6 +288,7 @@ public class MainMenu : MonoBehaviour
         GameSession.Token = "";
         GameSession.PlayerName = "";
         GameSession.RoomCode = "";
+        GameSession.LastResult = null;
 
         roomCodeInput.text = "";
         SetMessage(loginMessage, "", false);
@@ -252,13 +306,13 @@ public class MainMenu : MonoBehaviour
             return;
         }
 
-        StartCoroutine(StartGameRoutine(code));
+        StartCoroutine(StartGameRoutine(code, menuMessage));
     }
 
-    private IEnumerator StartGameRoutine(string code)
+    private IEnumerator StartGameRoutine(string code, TextMeshProUGUI messageLabel)
     {
         busy = true;
-        SetMessage(menuMessage, "Zindana giriliyor...", false);
+        SetMessage(messageLabel, "Zindana giriliyor...", false);
 
         bool canStart = false;
         string path = "/api/rooms/" + UnityWebRequest.EscapeURL(code) + "/questions";
@@ -274,20 +328,24 @@ public class MainMenu : MonoBehaviour
                 }
                 else
                 {
-                    SetMessage(menuMessage, "Bu odada henüz soru hazırlanmamış.", true);
+                    SetMessage(messageLabel, "Bu odada henüz soru hazırlanmamış.", true);
                 }
+            }
+            else if (status == 403)
+            {
+                SetMessage(messageLabel, RoomClosedMessage(body), true);
             }
             else if (status == 404)
             {
-                SetMessage(menuMessage, "Oda bulunamadı. Kodu kontrol ediniz.", true);
+                SetMessage(messageLabel, "Oda bulunamadı. Kodu kontrol ediniz.", true);
             }
             else if (status == 0)
             {
-                SetMessage(menuMessage, "Sunucuya ulaşılamadı.", true);
+                SetMessage(messageLabel, "Sunucuya ulaşılamadı.", true);
             }
             else
             {
-                SetMessage(menuMessage, ExtractError(body, "Odaya katılınamadı."), true);
+                SetMessage(messageLabel, ExtractError(body, "Odaya katılınamadı."), true);
             }
         }));
 
@@ -296,8 +354,44 @@ public class MainMenu : MonoBehaviour
         if (canStart)
         {
             GameSession.RoomCode = code;
+            GameSession.LastResult = null;
             SceneManager.LoadScene(gameSceneName);
         }
+    }
+
+    // "Bu oda henüz açılmadı. Açılış: 22.11.2026 14:00" / "Bu odanın süresi doldu. Kapanış: ..."
+    private string RoomClosedMessage(string body)
+    {
+        RoomClosedResponse closed = null;
+        try { closed = JsonUtility.FromJson<RoomClosedResponse>(body); }
+        catch (ArgumentException) { }
+
+        if (closed == null) return "Bu oda şu an kapalı.";
+
+        if (closed.status == "not_started")
+        {
+            string opens = FormatServerTime(closed.starts_at);
+            return "Bu oda henüz açılmadı." + (opens.Length > 0 ? " Açılış: " + opens : "");
+        }
+
+        if (closed.status == "ended")
+        {
+            string closedAt = FormatServerTime(closed.ends_at);
+            return "Bu odanın süresi doldu." + (closedAt.Length > 0 ? " Kapanış: " + closedAt : "");
+        }
+
+        return string.IsNullOrEmpty(closed.error) ? "Bu oda şu an kapalı." : closed.error;
+    }
+
+    // Server times are ISO 8601 in UTC; show them in the computer's local time.
+    private static string FormatServerTime(string iso)
+    {
+        if (string.IsNullOrEmpty(iso)) return "";
+        if (DateTimeOffset.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTimeOffset time))
+        {
+            return time.ToLocalTime().ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture);
+        }
+        return "";
     }
 
     private void ShowLeaderboard()
@@ -321,13 +415,13 @@ public class MainMenu : MonoBehaviour
 
         string path = "/api/rooms/" + UnityWebRequest.EscapeURL(code) + "/leaderboard";
 
-        yield return StartCoroutine(SendRequest("GET", path, null, null, (status, body) =>
+        yield return StartCoroutine(SendRequest("GET", path, null, GameSession.Token, (status, body) =>
         {
             if (status == 200)
             {
                 LeaderboardResponse response = JsonUtility.FromJson<LeaderboardResponse>(body);
                 leaderboardTitle.text = "<b>SIRALAMA</b>  <size=70%><color=#6A4A32>(Oda: " + code + ")</color></size>";
-                leaderboardBody.text = BuildLeaderboardText(response.entries);
+                leaderboardBody.text = BuildLeaderboardText(response.entries, 8);
                 SetMessage(menuMessage, "", false);
                 ShowPanel(leaderboardPanel);
             }
@@ -348,7 +442,9 @@ public class MainMenu : MonoBehaviour
         busy = false;
     }
 
-    private string BuildLeaderboardText(LeaderboardEntry[] entries)
+    // Table of the room's best results. The logged-in student's row is highlighted; if it is not
+    // among the first maxRows rows it is added at the bottom under a "..." line.
+    private string BuildLeaderboardText(LeaderboardEntry[] entries, int maxRows)
     {
         if (entries == null || entries.Length == 0)
         {
@@ -356,43 +452,146 @@ public class MainMenu : MonoBehaviour
         }
 
         StringBuilder text = new StringBuilder();
-        text.AppendLine("<color=#731616><b>#<pos=8%>Kâşif<pos=58%>Çözülen<pos=76%>Süre<pos=90%>Kaçış</b></color>");
+        text.AppendLine("<color=#731616><b>#<pos=7%>Kâşif<pos=50%>Skor<pos=63%>Çözülen<pos=78%>Süre<pos=90%>Çıkış</b></color>");
 
-        int shown = Mathf.Min(entries.Length, 8);
-        for (int i = 0; i < shown; i++)
+        LeaderboardEntry myEntry = null;
+        foreach (LeaderboardEntry entry in entries)
         {
-            LeaderboardEntry entry = entries[i];
-            string name = entry.player_name.Replace("<", "").Replace(">", "");
-            if (name.Length > 20) name = name.Substring(0, 18) + "...";
+            if (entry.is_me) myEntry = entry;
+            if (entry.rank > maxRows) continue;
+            text.AppendLine(LeaderboardRow(entry));
+        }
 
-            string time = (entry.duration_seconds / 60) + ":" + (entry.duration_seconds % 60).ToString("00");
-
-            string rankColor = entry.rank switch
-            {
-                1 => "<color=#C59B27><b>#1</b></color>",
-                2 => "<color=#8C8C8C><b>#2</b></color>",
-                3 => "<color=#A6652C><b>#3</b></color>",
-                _ => $"#{entry.rank}"
-            };
-
-            text.AppendLine(
-                rankColor + "<pos=8%>" + name +
-                "<pos=58%>" + entry.solved_question_count + "/" + entry.total_question_count +
-                "<pos=76%>" + time +
-                "<pos=90%>" + (entry.won ? "<color=#2E6B34>Evet</color>" : "<color=#8B261D>Hayır</color>"));
+        if (myEntry != null && myEntry.rank > maxRows)
+        {
+            text.AppendLine("<color=#8A6E58>...</color>");
+            text.AppendLine(LeaderboardRow(myEntry));
         }
 
         return text.ToString();
     }
 
+    private static string LeaderboardRow(LeaderboardEntry entry)
+    {
+        string name = (entry.player_name ?? "").Replace("<", "").Replace(">", "");
+        if (name.Length > 20) name = name.Substring(0, 18) + "...";
+        if (entry.is_me) name += " (sen)";
+
+        string time = (entry.duration_seconds / 60) + ":" + (entry.duration_seconds % 60).ToString("00");
+
+        string rank = entry.rank switch
+        {
+            1 => "<color=#C59B27><b>#1</b></color>",
+            2 => "<color=#8C8C8C><b>#2</b></color>",
+            3 => "<color=#A6652C><b>#3</b></color>",
+            _ => "#" + entry.rank
+        };
+
+        string row =
+            rank + "<pos=7%>" + name +
+            "<pos=50%>" + entry.score.ToString("0.0", CultureInfo.InvariantCulture) +
+            "<pos=63%>" + entry.solved_question_count + "/" + entry.total_question_count +
+            "<pos=78%>" + time +
+            "<pos=90%>" + (entry.won ? "<color=#2E6B34>Evet</color>" : "<color=#8B261D>Hayır</color>");
+
+        // Highlight the student's own row
+        return entry.is_me ? "<mark=#D4AF3755><b>" + row + "</b></mark>" : row;
+    }
+
+    // ------------------------------------------------------------ Lobi (oyun sonu ekranı)
+
+    // Shown after a game: the student's own result and the room's live leaderboard.
+    private void EnterLobby()
+    {
+        GameSession.GameResult result = GameSession.LastResult;
+        welcomeLabel.text = "Hoş Geldin, " + GameSession.PlayerName;
+        if (!string.IsNullOrEmpty(result.RoomCode)) roomCodeInput.text = result.RoomCode;
+
+        resultTitle.text = result.Won
+            ? "<color=#2E5A1C>TEBRİKLER, ÇIKIŞI BULDUN!</color>"
+            : "<color=#731616>SÜRE DOLDU</color>";
+
+        string time = (result.DurationSeconds / 60) + ":" + (result.DurationSeconds % 60).ToString("00");
+        resultSummary.text =
+            "<b>Skor: " + result.Score.ToString("0.0", CultureInfo.InvariantCulture) + " / 100</b>" +
+            "   ·   Çözülen: " + result.SolvedQuestionCount + "/" + result.TotalQuestionCount +
+            "   ·   Süre: " + time +
+            "\n<size=80%><color=#5F4432>Hatalı deneme: " + result.FailedAttempts +
+            "   ·   İpucu: " + result.HintsUsed +
+            (result.Saved ? "" : "   ·   <color=#8B261D>Sonuç kaydedilemedi</color>") + "</color></size>";
+
+        resultBoard.text = string.IsNullOrEmpty(result.RoomCode)
+            ? "<color=#5F4432>Odaya bağlı olunmadığı için sıralama yok.</color>"
+            : "<color=#5F4432>Sıralama yükleniyor...</color>";
+        SetMessage(resultMessage, "", false);
+
+        ShowPanel(resultPanel);
+
+        if (!string.IsNullOrEmpty(result.RoomCode))
+        {
+            lobbyRefreshRoutine = StartCoroutine(LobbyRefreshRoutine(result.RoomCode));
+        }
+    }
+
+    // Others in the class keep finishing, so the leaderboard refreshes itself while the screen is open.
+    private IEnumerator LobbyRefreshRoutine(string code)
+    {
+        string path = "/api/rooms/" + UnityWebRequest.EscapeURL(code) + "/leaderboard";
+
+        while (resultPanel.activeSelf)
+        {
+            yield return StartCoroutine(SendRequest("GET", path, null, GameSession.Token, (status, body) =>
+            {
+                if (status == 200)
+                {
+                    LeaderboardResponse response = JsonUtility.FromJson<LeaderboardResponse>(body);
+                    string count = response.player_count > 0 ? "  <size=75%><color=#6A4A32>(" + response.player_count + " oyuncu)</color></size>" : "";
+                    resultBoard.text = "<b>ODA " + code + " SIRALAMASI</b>" + count + "\n" + BuildLeaderboardText(response.entries, 7);
+                }
+                else if (status == 0)
+                {
+                    SetMessage(resultMessage, "Sunucuya ulaşılamadı, sıralama güncellenemedi.", true);
+                }
+            }));
+
+            yield return new WaitForSecondsRealtime(Mathf.Max(3f, lobbyRefreshSeconds));
+        }
+
+        lobbyRefreshRoutine = null;
+    }
+
+    private void PlayAgain()
+    {
+        if (busy) return;
+        GameSession.GameResult result = GameSession.LastResult;
+        if (result == null || string.IsNullOrEmpty(result.RoomCode))
+        {
+            LeaveLobby();
+            return;
+        }
+        StartCoroutine(StartGameRoutine(result.RoomCode, resultMessage));
+    }
+
+    private void LeaveLobby()
+    {
+        if (busy) return;
+        GameSession.LastResult = null;
+        ShowMenu();
+    }
+
     private void OpenTeacherPage()
     {
-        Application.OpenURL(GameSession.ServerUrl);
+        Application.OpenURL(GameSession.ServerUrl + "/");
+    }
+
+    private void OpenRegisterPage()
+    {
+        Application.OpenURL(GameSession.ServerUrl + "/kayit");
     }
 
     private void OpenPasswordResetPage()
     {
-        Application.OpenURL(GameSession.ServerUrl + "/#reset");
+        Application.OpenURL(GameSession.ServerUrl + "/sifre-sifirla");
     }
 
     private IEnumerator SendRequest(string method, string path, string jsonBody, string token, Action<long, string> onDone)
@@ -439,6 +638,13 @@ public class MainMenu : MonoBehaviour
         loginPanel.SetActive(target == loginPanel);
         menuPanel.SetActive(target == menuPanel);
         leaderboardPanel.SetActive(target == leaderboardPanel);
+        resultPanel.SetActive(target == resultPanel);
+
+        if (target != resultPanel && lobbyRefreshRoutine != null)
+        {
+            StopCoroutine(lobbyRefreshRoutine);
+            lobbyRefreshRoutine = null;
+        }
     }
 
     private void SetMessage(TextMeshProUGUI label, string text, bool isError)
@@ -498,6 +704,7 @@ public class MainMenu : MonoBehaviour
         BuildLoginPanel();
         BuildMenuPanel();
         BuildLeaderboardPanel();
+        BuildResultPanel();
     }
 
     // ÇİZDİĞİN PLANA GÖRE BİREBİR HİZALANMIŞ GİRİŞ PANELİ (440px Simetrik Kutular)
@@ -571,7 +778,7 @@ public class MainMenu : MonoBehaviour
         btnLayout.childForceExpandWidth = true;
         btnLayout.childForceExpandHeight = true;
 
-        CreateRibbonButton(btnContainer.transform, "KAYIT OL (WEB)", OpenTeacherPage, 58f, false);
+        CreateRibbonButton(btnContainer.transform, "KAYIT OL (WEB)", OpenRegisterPage, 58f, false);
         CreateRibbonButton(btnContainer.transform, "ŞİFREMİ UNUTTUM", OpenPasswordResetPage, 58f, false);
     }
 
@@ -612,6 +819,41 @@ public class MainMenu : MonoBehaviour
         leaderboardBody = CreateLabel(panel, "", 23, TextAlignmentOptions.Left, InkColor);
 
         CreateRibbonButton(panel, "GERİ DÖN", () => ShowPanel(menuPanel));
+    }
+
+    // Oyun sonu ekranı: kendi sonucun + odanın canlı sıralaması
+    private void BuildResultPanel()
+    {
+        resultPanel = CreateLandscapePanel("ResultPanel", out Transform panel);
+
+        resultTitle = CreateLabel(panel, "", 34, TextAlignmentOptions.Center, HeaderMaroonColor, FontStyles.Bold);
+        SetPreferredHeight(resultTitle.gameObject, 42);
+
+        resultSummary = CreateLabel(panel, "", 24, TextAlignmentOptions.Center, InkColor);
+        SetPreferredHeight(resultSummary.gameObject, 62);
+
+        resultBoard = CreateLabel(panel, "", 21, TextAlignmentOptions.TopLeft, InkColor);
+        SetMinHeight(resultBoard.gameObject, 300);
+
+        resultMessage = CreateMessageLabel(panel);
+
+        GameObject bottomRow = CreateCenteredRow(panel, 65);
+        GameObject btnContainer = new GameObject("BtnContainer", typeof(RectTransform), typeof(HorizontalLayoutGroup), typeof(LayoutElement));
+        btnContainer.transform.SetParent(bottomRow.transform, false);
+        LayoutElement btnContEl = btnContainer.GetComponent<LayoutElement>();
+        btnContEl.preferredWidth = 560;
+        btnContEl.flexibleWidth = 0;
+        btnContEl.preferredHeight = 60;
+
+        HorizontalLayoutGroup btnLayout = btnContainer.GetComponent<HorizontalLayoutGroup>();
+        btnLayout.spacing = 14;
+        btnLayout.childControlWidth = true;
+        btnLayout.childControlHeight = true;
+        btnLayout.childForceExpandWidth = true;
+        btnLayout.childForceExpandHeight = true;
+
+        CreateRibbonButton(btnContainer.transform, "TEKRAR OYNA", PlayAgain, 58f, false);
+        CreateRibbonButton(btnContainer.transform, "ANA MENÜ", LeaveLobby, 58f, false);
     }
 
     // ------------------------------------------------------------ UI İnşa Araçları

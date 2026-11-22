@@ -50,6 +50,12 @@ DIFFICULTIES = {"easy", "medium", "hard"}
 MIN_QUESTIONS = 1
 MAX_QUESTIONS = 20
 
+# A room is only playable between starts_at and ends_at (chosen by the teacher).
+MAX_OPEN_WINDOW_DAYS = 90
+# A game that starts just before the room closes may finish after it, so scores are still
+# accepted for the game duration plus this many minutes after ends_at.
+SCORE_GRACE_MINUTES = 5
+
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 STUDENT_TOKEN_DAYS = 30
 # Used so a login for an unknown email takes as long as one for a known email.
@@ -135,7 +141,7 @@ def require_teacher(view):
     def wrapper(*args, **kwargs):
         header = request.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
-            return error("Missing token.", 401)
+            return error("Oturum bulunamadı.", 401)
         token = header[len("Bearer "):]
         try:
             signing_key = jwks_client.get_signing_key_from_jwt(token)
@@ -147,7 +153,7 @@ def require_teacher(view):
                 leeway=10,
             )
         except jwt.PyJWTError:
-            return error("Invalid or expired token.", 401)
+            return error("Oturumun süresi dolmuş, tekrar giriş yapın.", 401)
         g.clerk_id = claims["sub"]
         ensure_teacher(g.clerk_id)
         return view(*args, **kwargs)
@@ -179,7 +185,7 @@ def require_student(view):
     def wrapper(*args, **kwargs):
         header = request.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
-            return error("Missing token.", 401)
+            return error("Oturum bulunamadı.", 401)
         try:
             claims = jwt.decode(
                 header[len("Bearer "):], STUDENT_TOKEN_SECRET, algorithms=["HS256"], leeway=10
@@ -188,14 +194,81 @@ def require_student(view):
                 raise jwt.InvalidTokenError("wrong token type")
             student_id = int(claims["sub"])
         except (jwt.PyJWTError, ValueError, KeyError):
-            return error("Invalid or expired token.", 401)
+            return error("Oturumun süresi dolmuş, tekrar giriş yapın.", 401)
         result = db.table("students").select("*").eq("id", student_id).limit(1).execute()
         if not result.data:
-            return error("Account not found.", 401)
+            return error("Hesap bulunamadı.", 401)
         g.student = result.data[0]
         return view(*args, **kwargs)
 
     return wrapper
+
+
+def parse_client_time(value):
+    """An ISO 8601 time sent by the teacher page (must include a time zone) -> UTC datetime."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    return moment.astimezone(timezone.utc)
+
+
+def parse_db_time(value):
+    return datetime.fromisoformat(value) if value else None
+
+
+def room_state(room, now=None):
+    """'open', 'not_started' or 'ended'. Rooms without a window (older rooms) are always open."""
+    now = now or datetime.now(timezone.utc)
+    starts_at = parse_db_time(room.get("starts_at"))
+    ends_at = parse_db_time(room.get("ends_at"))
+    if starts_at and now < starts_at:
+        return "not_started"
+    if ends_at and now >= ends_at:
+        return "ended"
+    return "open"
+
+
+ROOM_STATE_MESSAGES = {
+    "not_started": "Bu oda henüz açılmadı.",
+    "ended": "Bu odanın süresi doldu.",
+}
+
+
+def parse_open_window(data, duration_minutes):
+    """Reads starts_at / ends_at from a request. Raises ValueError with a message for the teacher."""
+    starts_at = parse_client_time(data.get("starts_at"))
+    ends_at = parse_client_time(data.get("ends_at"))
+    if not starts_at or not ends_at:
+        raise ValueError("Açılış ve kapanış zamanını seçiniz.")
+    if ends_at <= starts_at:
+        raise ValueError("Kapanış zamanı açılış zamanından sonra olmalı.")
+    if ends_at <= datetime.now(timezone.utc):
+        raise ValueError("Kapanış zamanı geçmişte olamaz.")
+    if ends_at - starts_at < timedelta(minutes=duration_minutes):
+        raise ValueError(f"Oda en az oyun süresi kadar ({duration_minutes} dakika) açık kalmalı.")
+    if ends_at - starts_at > timedelta(days=MAX_OPEN_WINDOW_DAYS):
+        raise ValueError(f"Oda en fazla {MAX_OPEN_WINDOW_DAYS} gün açık kalabilir.")
+    return starts_at, ends_at
+
+
+def public_room(room, added_question_count=None):
+    data = {
+        "room_code": room["room_code"],
+        "duration_minutes": room["duration_minutes"],
+        "question_count": room["question_count"],
+        "starts_at": room.get("starts_at"),
+        "ends_at": room.get("ends_at"),
+        "status": room_state(room),
+        "created_at": room.get("created_at"),
+    }
+    if added_question_count is not None:
+        data["added_question_count"] = added_question_count
+    return data
 
 
 def get_owned_room(room_code):
@@ -220,13 +293,16 @@ def parse_question(data):
     correct_answer = (data.get("correct_answer") or "").strip()
     hint = (data.get("hint") or "").strip() or None
     difficulty = data.get("difficulty") or "medium"
-    if not question_text or not correct_answer:
-        raise ValueError("Question and correct answer are required.")
+    # The teacher page asks for several accepted answers separated by commas.
+    # They are stored separated by "|" (the format the answer check reads).
+    answers = [part.strip() for part in re.split(r"[,|]", correct_answer) if part.strip()]
+    if not question_text or not answers:
+        raise ValueError("Soru metni ve doğru cevap zorunludur.")
     if difficulty not in DIFFICULTIES:
-        raise ValueError("Difficulty must be easy, medium or hard.")
+        raise ValueError("Zorluk kolay, orta veya zor olmalı.")
     return {
         "question_text": question_text,
-        "correct_answer": correct_answer,
+        "correct_answer": "|".join(answers),
         "hint": hint,
         "difficulty": difficulty,
     }
@@ -243,19 +319,37 @@ def teacher_page():
     )
 
 
+@app.get("/kayit")
+def student_register_page():
+    """Opened from the game's "Kayıt Ol" button."""
+    return render_template("register.html")
+
+
+@app.get("/sifre-sifirla")
+def password_reset_page():
+    """Opened from the game's "Şifremi Unuttum" button."""
+    return render_template("reset.html")
+
+
 # ---------------------------------------------------------------- teacher API
 
 @app.get("/api/rooms")
 @require_teacher
 def list_rooms():
-    result = (
+    rooms = (
         db.table("rooms")
-        .select("room_code, duration_minutes, question_count, created_at")
+        .select("*")
         .eq("teacher_id", g.clerk_id)
         .order("created_at", desc=True)
         .execute()
+        .data
     )
-    return jsonify({"rooms": result.data})
+    added = {}
+    if rooms:
+        codes = [room["room_code"] for room in rooms]
+        for row in db.table("questions").select("room_code").in_("room_code", codes).execute().data:
+            added[row["room_code"]] = added.get(row["room_code"], 0) + 1
+    return jsonify({"rooms": [public_room(room, added.get(room["room_code"], 0)) for room in rooms]})
 
 
 @app.post("/api/rooms")
@@ -264,8 +358,14 @@ def create_room():
     data = request.get_json(silent=True) or {}
     question_count = to_int(data.get("question_count"), MIN_QUESTIONS, MAX_QUESTIONS)
     if question_count is None:
-        return error(f"Number of questions must be between {MIN_QUESTIONS} and {MAX_QUESTIONS}.")
-    duration = to_int(data.get("duration_minutes"), 1, 180, default=15)
+        return error(f"Soru sayısı {MIN_QUESTIONS} ile {MAX_QUESTIONS} arasında olmalı.")
+    duration = to_int(data.get("duration_minutes"), 1, 180)
+    if duration is None:
+        return error("Oyun süresi 1 ile 180 dakika arasında olmalı.")
+    try:
+        starts_at, ends_at = parse_open_window(data, duration)
+    except ValueError as exc:
+        return error(str(exc))
 
     for _ in range(10):  # retry if a random code collides with an existing one
         room_code = generate_room_code()
@@ -278,15 +378,61 @@ def create_room():
                         "teacher_id": g.clerk_id,
                         "duration_minutes": duration,
                         "question_count": question_count,
+                        "starts_at": starts_at.isoformat(),
+                        "ends_at": ends_at.isoformat(),
                     }
                 )
                 .execute()
             )
-            return jsonify({"room": result.data[0]}), 201
+            return jsonify({"room": public_room(result.data[0], 0)}), 201
         except APIError as exc:
             if getattr(exc, "code", None) != "23505":  # 23505 = unique violation
                 raise
-    return error("Could not generate a unique room code. Try again.", 500)
+    return error("Oda kodu oluşturulamadı, tekrar deneyin.", 500)
+
+
+@app.patch("/api/rooms/<room_code>")
+@require_teacher
+def update_room_window(room_code):
+    """Change when the room is open, or close it right now."""
+    room = get_owned_room(room_code)
+    if not room:
+        return error("Oda bulunamadı.", 404)
+    data = request.get_json(silent=True) or {}
+
+    if data.get("close_now"):
+        now = datetime.now(timezone.utc)
+        starts_at = parse_db_time(room.get("starts_at"))
+        changes = {"ends_at": now.isoformat()}
+        if not starts_at or starts_at >= now:  # the window must stay valid (ends after it starts)
+            changes["starts_at"] = (now - timedelta(seconds=1)).isoformat()
+    else:
+        try:
+            starts_at, ends_at = parse_open_window(data, room["duration_minutes"])
+        except ValueError as exc:
+            return error(str(exc))
+        changes = {"starts_at": starts_at.isoformat(), "ends_at": ends_at.isoformat()}
+
+    result = db.table("rooms").update(changes).eq("room_code", room["room_code"]).execute()
+    return jsonify({"room": public_room(result.data[0])})
+
+
+@app.get("/api/teacher/rooms/<room_code>")
+@require_teacher
+def teacher_room_detail(room_code):
+    """The room with its questions and correct answers (the public endpoint hides the answers)."""
+    room = get_owned_room(room_code)
+    if not room:
+        return error("Oda bulunamadı.", 404)
+    questions = (
+        db.table("questions")
+        .select("id, question_text, correct_answer, hint, difficulty")
+        .eq("room_code", room["room_code"])
+        .order("id")
+        .execute()
+        .data
+    )
+    return jsonify({"room": public_room(room, len(questions)), "questions": questions})
 
 
 @app.delete("/api/rooms/<room_code>")
@@ -294,7 +440,7 @@ def create_room():
 def delete_room(room_code):
     room = get_owned_room(room_code)
     if not room:
-        return error("Room not found.", 404)
+        return error("Oda bulunamadı.", 404)
     code = room["room_code"]
     # scores and questions reference the room, so they must be deleted first
     db.table("scores").delete().eq("room_code", code).execute()
@@ -308,7 +454,7 @@ def delete_room(room_code):
 def add_question(room_code):
     room = get_owned_room(room_code)
     if not room:
-        return error("Room not found.", 404)
+        return error("Oda bulunamadı.", 404)
     try:
         question = parse_question(request.get_json(silent=True) or {})
     except ValueError as exc:
@@ -321,7 +467,7 @@ def add_question(room_code):
         .count
     )
     if existing >= room["question_count"]:
-        return error(f"This room is full. It was created for {room['question_count']} questions.")
+        return error(f"Bu oda dolu. {room['question_count']} soru için kuruldu.")
     question["room_code"] = room["room_code"]
     result = db.table("questions").insert(question).execute()
     return jsonify({"question": result.data[0]}), 201
@@ -332,7 +478,7 @@ def add_question(room_code):
 def delete_question(room_code, question_id):
     room = get_owned_room(room_code)
     if not room:
-        return error("Room not found.", 404)
+        return error("Oda bulunamadı.", 404)
     db.table("questions").delete().eq("id", question_id).eq("room_code", room["room_code"]).execute()
     return jsonify({"deleted": question_id})
 
@@ -342,7 +488,7 @@ def delete_question(room_code, question_id):
 def list_scores(room_code):
     room = get_owned_room(room_code)
     if not room:
-        return error("Room not found.", 404)
+        return error("Oda bulunamadı.", 404)
     result = (
         db.table("scores")
         .select(
@@ -367,13 +513,13 @@ def register_student():
     password = data.get("password") or ""
 
     if not first_name or not last_name:
-        return error("First name and last name are required.")
+        return error("Ad ve soyad zorunludur.")
     if len(email) > 254 or not EMAIL_PATTERN.match(email):
-        return error("Enter a valid email address.")
+        return error("Geçerli bir e-posta adresi giriniz.")
     if not 8 <= len(password) <= 128:
-        return error("Password must be between 8 and 128 characters.")
+        return error("Şifre 8 ile 128 karakter arasında olmalı.")
     if data.get("password_confirm") is not None and data["password_confirm"] != password:
-        return error("The two passwords do not match.")
+        return error("Şifreler birbiriyle eşleşmiyor.")
 
     try:
         result = (
@@ -390,7 +536,7 @@ def register_student():
         )
     except APIError as exc:
         if getattr(exc, "code", None) == "23505":  # unique violation: email already used
-            return error("An account with this email already exists.", 409)
+            return error("Bu e-posta ile açılmış bir hesap zaten var.", 409)
         raise
 
     student = result.data[0]
@@ -409,7 +555,7 @@ def login_student():
     # Same work for unknown emails, and the same message, so emails cannot be guessed.
     password_ok = check_password_hash(student["password_hash"] if student else DUMMY_PASSWORD_HASH, password)
     if not student or not password_ok:
-        return error("Wrong email or password.", 401)
+        return error("E-posta veya şifre hatalı.", 401)
 
     return jsonify({"token": make_student_token(student["id"]), "student": public_student(student)})
 
@@ -431,9 +577,9 @@ def hash_reset_code(student_id, code):
 
 def deliver_reset_code(email, code):
     body = (
-        f"Your Maze Quiz password reset code is: {code}\n\n"
-        f"It works for {RESET_CODE_MINUTES} minutes. "
-        "If you did not ask for this, you can ignore this email."
+        f"Maze Game şifre sıfırlama kodun: {code}\n\n"
+        f"Kod {RESET_CODE_MINUTES} dakika geçerlidir. "
+        "Bu isteği sen yapmadıysan bu e-postayı yok sayabilirsin."
     )
 
     if not SMTP_HOST or not SMTP_USER or not SMTP_PASSWORD:
@@ -442,7 +588,7 @@ def deliver_reset_code(email, code):
 
     try:
         message = EmailMessage()
-        message["Subject"] = "Your Maze Quiz password reset code"
+        message["Subject"] = "Maze Game şifre sıfırlama kodun"
         message["From"] = SMTP_FROM
         message["To"] = email
         message.set_content(body)
@@ -460,7 +606,7 @@ def forgot_password():
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
     if len(email) > 254 or not EMAIL_PATTERN.match(email):
-        return error("Enter a valid email address.")
+        return error("Geçerli bir e-posta adresi giriniz.")
 
     result = db.table("students").select("id, reset_requested_at").eq("email", email).limit(1).execute()
     if result.data:
@@ -487,7 +633,7 @@ def forgot_password():
             threading.Thread(target=deliver_reset_code, args=(email, code), daemon=True).start()
 
     # Same answer for every valid email, so nobody can find out who has an account
-    return jsonify({"message": "If an account with this email exists, a reset code has been sent."})
+    return jsonify({"message": "Bu e-postaya ait bir hesap varsa sıfırlama kodu gönderildi."})
 
 
 @app.post("/api/students/reset-password")
@@ -498,11 +644,11 @@ def reset_password():
     password = data.get("password") or ""
 
     if not 8 <= len(password) <= 128:
-        return error("Password must be between 8 and 128 characters.")
+        return error("Şifre 8 ile 128 karakter arasında olmalı.")
     if data.get("password_confirm") is not None and data["password_confirm"] != password:
-        return error("The two passwords do not match.")
+        return error("Şifreler birbiriyle eşleşmiyor.")
 
-    invalid_code = error("Invalid or expired code.")
+    invalid_code = error("Kod hatalı veya süresi dolmuş.")
 
     result = (
         db.table("students")
@@ -534,7 +680,7 @@ def reset_password():
             "reset_attempts": 0,
         }
     ).eq("id", student["id"]).execute()
-    return jsonify({"message": "Password changed. You can now log in."})
+    return jsonify({"message": "Şifren değiştirildi."})
 
 
 # ---------------------------------------------------------------- public API (Unity)
@@ -544,7 +690,17 @@ def get_questions(room_code):
     """Students enter a room code in Unity; this returns the room's questions."""
     room = get_room(room_code)
     if not room:
-        return error("Room not found.", 404)
+        return error("Oda bulunamadı.", 404)
+    state = room_state(room)
+    if state != "open":
+        return jsonify(
+            {
+                "error": ROOM_STATE_MESSAGES[state],
+                "status": state,
+                "starts_at": room.get("starts_at"),
+                "ends_at": room.get("ends_at"),
+            }
+        ), 403
     result = (
         db.table("questions")
         .select("id, question_text, hint, difficulty")
@@ -557,6 +713,8 @@ def get_questions(room_code):
             "room_code": room["room_code"],
             "duration_minutes": room["duration_minutes"],
             "question_count": room["question_count"],
+            "starts_at": room.get("starts_at"),
+            "ends_at": room.get("ends_at"),
             "questions": result.data,
         }
     )
@@ -641,7 +799,7 @@ def evaluate_answer():
     student_answer = (data.get("student_answer") or "").strip()
 
     if question_id is None:
-        return error("Valid question_id is required.")
+        return error("Geçerli bir question_id gerekli.")
     if not student_answer:
         return jsonify({"is_correct": False, "feedback": "Lütfen bir cevap yazın."})
 
@@ -653,7 +811,7 @@ def evaluate_answer():
         .execute()
     )
     if not result.data:
-        return error("Question not found.", 404)
+        return error("Soru bulunamadı.", 404)
 
     question = result.data[0]
     ref_answer = (question["correct_answer"] or "").strip()
@@ -665,7 +823,8 @@ def evaluate_answer():
 
     prompt = (
         f"SORU:\n{question['question_text']}\n\n"
-        f"ÖĞRETMENİN REFERANS CEVABI:\n{ref_answer}\n\n"
+        f"ÖĞRETMENİN REFERANS CEVABI (\" / \" ile ayrılanların her biri kabul edilir):\n"
+        f"{' / '.join(part.strip() for part in ref_answer.split('|'))}\n\n"
         f"ÖĞRENCİNİN CEVABI:\n{student_answer}"
     )
 
@@ -701,7 +860,14 @@ def evaluate_answer():
 def submit_score(room_code):
     room = get_room(room_code)
     if not room:
-        return error("Room not found.", 404)
+        return error("Oda bulunamadı.", 404)
+    now = datetime.now(timezone.utc)
+    starts_at = parse_db_time(room.get("starts_at"))
+    ends_at = parse_db_time(room.get("ends_at"))
+    late_limit = ends_at + timedelta(minutes=room["duration_minutes"] + SCORE_GRACE_MINUTES) if ends_at else None
+    if (starts_at and now < starts_at) or (late_limit and now > late_limit):
+        return error("Bu oda kapalı, sonuç kaydedilemedi.", 403)
+
     data = request.get_json(silent=True) or {}
 
     duration_seconds = to_int(data.get("duration_seconds"), 0, 86400)
@@ -711,7 +877,7 @@ def submit_score(room_code):
     hints_used = to_int(data.get("hints_used"), 0, 10000)
     score = to_score(data.get("score"))
     if None in (duration_seconds, solved, total, failed_attempts, hints_used, score) or solved > total:
-        return error("Invalid score data.")
+        return error("Sonuç bilgisi geçersiz.")
 
     # Escaping is only possible after every question is solved, so "won" must agree with the counts.
     won = bool(data.get("won")) and total > 0 and solved == total
@@ -738,12 +904,25 @@ def submit_score(room_code):
     return jsonify({"score": result.data[0]}), 201
 
 
+def optional_student_id():
+    """The logged-in student's id if the request carries a valid student token, otherwise None."""
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        return None
+    try:
+        claims = jwt.decode(header[len("Bearer "):], STUDENT_TOKEN_SECRET, algorithms=["HS256"], leeway=10)
+        return int(claims["sub"]) if claims.get("typ") == "student" else None
+    except (jwt.PyJWTError, ValueError, KeyError):
+        return None
+
+
 @app.get("/api/rooms/<room_code>/leaderboard")
 def leaderboard(room_code):
-    """Best result of each player in this room: highest score first, then fastest."""
+    """Best result of each player in this room: highest score first, then fastest.
+    With a student token, the student's own row is marked (is_me) and sent even if outside the top 20."""
     room = get_room(room_code)
     if not room:
-        return error("Room not found.", 404)
+        return error("Oda bulunamadı.", 404)
 
     rows = (
         db.table("scores")
@@ -761,7 +940,8 @@ def leaderboard(room_code):
         if player_key not in best or sort_key < best[player_key][0]:
             best[player_key] = (sort_key, row)
 
-    ranked = sorted(best.values(), key=lambda item: item[0])[:20]
+    me = optional_student_id()
+    ranked = sorted(best.values(), key=lambda item: item[0])
     entries = [
         {
             "rank": position,
@@ -771,10 +951,12 @@ def leaderboard(room_code):
             "total_question_count": row["total_question_count"],
             "duration_seconds": row["duration_seconds"],
             "won": bool(row["won"]),
+            "is_me": me is not None and row["student_id"] == me,
         }
         for position, (_, row) in enumerate(ranked, start=1)
+        if position <= 20 or (me is not None and row["student_id"] == me)
     ]
-    return jsonify({"room_code": room["room_code"], "entries": entries})
+    return jsonify({"room_code": room["room_code"], "player_count": len(ranked), "entries": entries})
 
 
 if __name__ == "__main__":

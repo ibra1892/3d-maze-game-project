@@ -119,9 +119,20 @@ public class QuestionManager : MonoBehaviour
 
         if (!string.IsNullOrWhiteSpace(roomToJoin))
         {
+            bool cameFromMenu = !string.IsNullOrWhiteSpace(GameSession.RoomCode);
             JoinRoom(roomToJoin, (success, message) =>
             {
-                if (!success) Debug.LogWarning("Auto join failed: " + message);
+                if (success) return;
+                Debug.LogWarning("Auto join failed: " + message);
+
+                // Started from the menu but the room could not be loaded (e.g. it closed in the meantime):
+                // go back to the menu and tell the student why, instead of leaving a frozen scene.
+                if (cameFromMenu)
+                {
+                    GameSession.MenuNotice = message;
+                    Time.timeScale = 1f;
+                    UnityEngine.SceneManagement.SceneManager.LoadScene("MainMenu");
+                }
             });
         }
     }
@@ -172,7 +183,7 @@ public class QuestionManager : MonoBehaviour
 
                 if (room == null || room.questions == null || room.questions.Length == 0)
                 {
-                    onDone?.Invoke(false, "This room has no questions yet.");
+                    onDone?.Invoke(false, "Bu odada henüz soru yok.");
                     yield break;
                 }
 
@@ -207,11 +218,15 @@ public class QuestionManager : MonoBehaviour
             }
             else if (request.responseCode == 404)
             {
-                onDone?.Invoke(false, "Room not found. Check the code and try again.");
+                onDone?.Invoke(false, "Oda bulunamadı.");
+            }
+            else if (request.responseCode == 403)
+            {
+                onDone?.Invoke(false, "Bu oda şu an kapalı.");
             }
             else
             {
-                onDone?.Invoke(false, "Could not reach the server.");
+                onDone?.Invoke(false, "Sunucuya ulaşılamadı.");
             }
         }
     }
