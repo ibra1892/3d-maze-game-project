@@ -762,12 +762,13 @@ public class MainMenu : MonoBehaviour
         // 3. Giriş Yap Ana Butonu (Büyük Flama)
         CreateRibbonButton(panel, "GİRİŞ YAP", Login, ribbonButtonHeight);
 
-        // 4. Alt Butonlar (Kayıt Ol & Şifremi Unuttum)
+        // 4. Alt Butonlar (Kayıt Ol, Şifremi Unuttum, Öğretmen Paneli)
+        // Öğretmenler oyuna giriş yapmaz; paneli giriş ekranından açarlar.
         GameObject bottomRow = CreateCenteredRow(panel, 65);
         GameObject btnContainer = new GameObject("BtnContainer", typeof(RectTransform), typeof(HorizontalLayoutGroup), typeof(LayoutElement));
         btnContainer.transform.SetParent(bottomRow.transform, false);
         LayoutElement btnContEl = btnContainer.GetComponent<LayoutElement>();
-        btnContEl.preferredWidth = 560;
+        btnContEl.preferredWidth = 840;
         btnContEl.flexibleWidth = 0;
         btnContEl.preferredHeight = 60;
 
@@ -780,6 +781,7 @@ public class MainMenu : MonoBehaviour
 
         CreateRibbonButton(btnContainer.transform, "KAYIT OL (WEB)", OpenRegisterPage, 58f, false);
         CreateRibbonButton(btnContainer.transform, "ŞİFREMİ UNUTTUM", OpenPasswordResetPage, 58f, false);
+        CreateRibbonButton(btnContainer.transform, "ÖĞRETMEN PANELİ", OpenTeacherPage, 58f, false);
     }
 
     private void BuildMenuPanel()
@@ -807,7 +809,6 @@ public class MainMenu : MonoBehaviour
 
         CreateRibbonButton(panel, "LABİRENTE GİR", StartGame, ribbonButtonHeight + 16f);
         CreateRibbonButton(panel, "SIRALAMA", ShowLeaderboard);
-        CreateRibbonButton(panel, "ÖĞRETMEN PANELİ", OpenTeacherPage);
         CreateRibbonButton(panel, "ÇIKIŞ YAP", LogOut);
     }
 
