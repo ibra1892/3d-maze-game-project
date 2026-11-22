@@ -1540,8 +1540,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 9eb4ebe493ad337489d0602617e6aa8d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::HUDManager
-  hpBarFill: {fileID: 0}
-  hpText: {fileID: 0}
   staminaBarFill: {fileID: 2140394281}
   staminaText: {fileID: 1241611993}
 --- !u!114 &140686048
@@ -1725,13 +1723,6 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::AudioManager
   footstepWalk: {fileID: 8300000, guid: 3c9df418e5162154ca1b2f71d4bd7e2a, type: 3}
   footstepRun: {fileID: 8300000, guid: d2d3026ab07976a4c9ac53b96f065bc8, type: 3}
-  hurtSound: {fileID: 8300000, guid: 654bd82b6a11a654eb67133b79d2ae3d, type: 3}
-  deathSound: {fileID: 8300000, guid: 7118f5538530797439a6df28f1d5bced, type: 3}
-  pickupSound: {fileID: 8300000, guid: 44945b2694d07c740bed8b5ed684f045, type: 3}
-  bandageWrap: {fileID: 8300000, guid: f485e5434446be64e9cba47023dd3777, type: 3}
-  bandageRip: {fileID: 8300000, guid: 9a61a307305a4204d9f63e6268c31857, type: 3}
-  canOpen: {fileID: 8300000, guid: 6e12f7f782d385f42ab5c73f30d77bc2, type: 3}
-  canSwallow: {fileID: 8300000, guid: 7860f0fd1c15a3740bbc378c72f749b0, type: 3}
   doorOpen: {fileID: 8300000, guid: 96302dc5ccc7247438087d941a30e54f, type: 3}
   correctAnswer: {fileID: 8300000, guid: 96302dc5ccc7247438087d941a30e54f, type: 3}
   wrongAnswer: {fileID: 8300000, guid: c2d5726bae126f64fbaab08568e66ae5, type: 3}
@@ -8066,10 +8057,16 @@ MonoBehaviour:
   floorPrefab: {fileID: 404681588854098763, guid: f9c4f6157fd5bbf44ac9aed14ed6d31c, type: 3}
   doorPrefab: {fileID: 8631691907161228608, guid: 9aecdcc11aeecdc4a98a322400244744, type: 3}
   torchPrefab: {fileID: 4327990116413142176, guid: 9307100db9d791c47b4be5c728e6137d, type: 3}
+  wallMapPrefab: {fileID: 253358050669525684, guid: ce3f8d25213adc244873de1bf84ba97a, type: 3}
   exitDoorPrefab: {fileID: 8631691907161228608, guid: b8f533d8864eef54eb8993bc41431049, type: 3}
+  entranceGatePrefab: {fileID: 8686448691968390975, guid: 6125e9cc0adf80048ac7d3f6b0a77bc5, type: 3}
   doorCount: 20
   minDoorDistance: 6
   torchDensity: 40
+  mapCount: 7
+  minMapDistance: 10
+  mapRadius: 3
+  showDoorsOnMap: 1
 --- !u!1 &891207655
 GameObject:
   m_ObjectHideFlags: 0

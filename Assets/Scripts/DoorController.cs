@@ -19,6 +19,10 @@ public class DoorController : MonoBehaviour
     // Aynı karede iki kapının birden açılmasını engelleyen ortak kilit
     public static int lastInteractionFrame = -1;
 
+    // Dinamik harita güncellemesi için kapının ızgara konumu ve açılma sinyali
+    [HideInInspector] public Vector2Int mazeCell = new Vector2Int(-1, -1);
+    public static event System.Action<Vector2Int> OnDoorOpened;
+
     void Start()
     {
         startPosition = transform.localPosition;
@@ -69,6 +73,11 @@ public class DoorController : MonoBehaviour
             if (GameResultManager.Instance != null)
             {
                 GameResultManager.Instance.RecordDoorOpened();
+            }
+
+            if (mazeCell.x >= 0)
+            {
+                OnDoorOpened?.Invoke(mazeCell);
             }
         }
     }

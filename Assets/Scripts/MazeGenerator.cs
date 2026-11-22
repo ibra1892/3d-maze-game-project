@@ -14,9 +14,11 @@ public class MazeGenerator : MonoBehaviour
     public GameObject floorPrefab;
     [FormerlySerializedAs("kapiPrefab")] public GameObject doorPrefab;
     [FormerlySerializedAs("mesalePrefab")] public GameObject torchPrefab;
+    public GameObject wallMapPrefab;
 
     [Header("Special Objects")]
     [FormerlySerializedAs("cikisKapisiPrefab")] public GameObject exitDoorPrefab;
+    public GameObject entranceGatePrefab;
 
     [Header("Settings")]
     [FormerlySerializedAs("kapiSayisi")] public int doorCount = 20;
@@ -25,8 +27,17 @@ public class MazeGenerator : MonoBehaviour
     [Range(0, 100)]
     public int torchDensity = 10;
 
+    [Header("Wall Map Settings")]
+    public int mapCount = 7;
+    public float minMapDistance = 10f;
+    [Tooltip("3 = 7x7 hücre (14x14m), 2 = 5x5 hücre (10x10m)")]
+    public int mapRadius = 3;
+    public bool showDoorsOnMap = true;
+
     private int[,] mazeGrid;
     private readonly List<Vector2Int> pathCells = new List<Vector2Int>();
+    private readonly HashSet<Vector2Int> torchCells = new HashSet<Vector2Int>();
+    private readonly HashSet<Vector2Int> doorCells = new HashSet<Vector2Int>();
 
     void Start()
     {
@@ -45,15 +56,16 @@ public class MazeGenerator : MonoBehaviour
 
     private void GenerateMaze()
     {
-        // Varsa daha önce üretilmiş eski parçaları temizle (üst üste binmeyi önler)
         ClearOldGeneratedObjects();
+        pathCells.Clear();
+        torchCells.Clear();
+        doorCells.Clear();
 
         if (width % 2 == 0) width++;
         if (length % 2 == 0) length++;
 
         mazeGrid = new int[width, length];
 
-        // 1 = wall, 0 = path
         for (int x = 0; x < width; x++)
         {
             for (int z = 0; z < length; z++)
@@ -64,17 +76,15 @@ public class MazeGenerator : MonoBehaviour
 
         CarveMaze(1, 1);
 
-        // Entrance and exit openings
         mazeGrid[1, 0] = 0;
         mazeGrid[width - 2, length - 1] = 0;
 
         OpenExtraPaths();
-
         BuildMaze();
-
         PlaceExitDoor();
-
+        PlaceEntranceGate();
         PlaceDoors();
+        PlaceWallMaps();
     }
 
     private void ClearOldGeneratedObjects()
@@ -223,6 +233,7 @@ public class MazeGenerator : MonoBehaviour
                                 if (attachedToWall)
                                 {
                                     Instantiate(torchPrefab, torchPosition, torchRotation, transform);
+                                    torchCells.Add(new Vector2Int(x, z));
                                 }
                             }
                         }
@@ -242,6 +253,16 @@ public class MazeGenerator : MonoBehaviour
         }
     }
 
+    private void PlaceEntranceGate()
+    {
+        if (entranceGatePrefab != null)
+        {
+            Vector3 entrancePosition = new Vector3(1 * 2f, 0, 0 * 2f);
+            Quaternion entranceRotation = Quaternion.Euler(0, 0, 0);
+            Instantiate(entranceGatePrefab, entrancePosition, entranceRotation, transform);
+        }
+    }
+
     private void PlaceDoors()
     {
         pathCells.Remove(new Vector2Int(1, 1));
@@ -250,10 +271,8 @@ public class MazeGenerator : MonoBehaviour
         pathCells.Remove(new Vector2Int(width - 2, length - 2));
 
         List<DoorController> placedDoorControllers = new List<DoorController>();
-
         int placedDoorCount = 0;
         int attemptsLeft = 2500;
-
         List<Vector3> placedDoorPositions = new List<Vector3>();
 
         while (placedDoorCount < doorCount && pathCells.Count > 0 && attemptsLeft > 0)
@@ -275,8 +294,6 @@ public class MazeGenerator : MonoBehaviour
             if (verticalCorridor || horizontalCorridor)
             {
                 Vector3 doorPosition = new Vector3(x * 2f, 0, z * 2f);
-
-                // Asgari 4 metreden daha yakın iki kapı konamaz (iç içe girmeyi kökten engeller)
                 float requiredDistance = (attemptsLeft > 500) ? minDoorDistance : Mathf.Max(minDoorDistance * 0.5f, 4f);
 
                 bool tooCloseToAnotherDoor = false;
@@ -298,10 +315,12 @@ public class MazeGenerator : MonoBehaviour
                     DoorController doorController = spawnedDoor.GetComponentInChildren<DoorController>();
                     if (doorController != null)
                     {
+                        doorController.mazeCell = chosenCell;
                         placedDoorControllers.Add(doorController);
                     }
 
                     placedDoorPositions.Add(doorPosition);
+                    doorCells.Add(chosenCell);
                     placedDoorCount++;
                 }
 
@@ -324,6 +343,80 @@ public class MazeGenerator : MonoBehaviour
         for (int i = 0; i < placedDoorControllers.Count; i++)
         {
             placedDoorControllers[i].hasQuestion = i < questionsNeeded;
+        }
+    }
+
+    private void PlaceWallMaps()
+    {
+        if (wallMapPrefab == null || mapCount <= 0) return;
+
+        List<Vector2Int> candidates = new List<Vector2Int>();
+        for (int x = 1; x < width - 1; x++)
+        {
+            for (int z = 1; z < length - 1; z++)
+            {
+                if (mazeGrid[x, z] != 0) continue;
+                Vector2Int cell = new Vector2Int(x, z);
+                if (cell == new Vector2Int(1, 1) || cell == new Vector2Int(width - 2, length - 2)) continue;
+                if (doorCells.Contains(cell) || torchCells.Contains(cell)) continue;
+                candidates.Add(cell);
+            }
+        }
+
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            Vector2Int temp = candidates[i];
+            int swapIndex = Random.Range(i, candidates.Count);
+            candidates[i] = candidates[swapIndex];
+            candidates[swapIndex] = temp;
+        }
+
+        List<Vector3> placedMapPositions = new List<Vector3>();
+        Vector2Int exitCell = new Vector2Int(width - 2, length - 1);
+        float height = 1.85f;
+        float wallOffset = 0.95f;
+
+        foreach (Vector2Int cell in candidates)
+        {
+            if (placedMapPositions.Count >= mapCount) break;
+
+            int x = cell.x;
+            int z = cell.y;
+            Vector3 cellWorldPos = new Vector3(x * 2f, height, z * 2f);
+
+            bool tooClose = false;
+            foreach (Vector3 existingPos in placedMapPositions)
+            {
+                if (Vector3.Distance(cellWorldPos, existingPos) < minMapDistance)
+                {
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (tooClose) continue;
+
+            List<(Vector3 pos, Quaternion rot, Vector2Int forward)> wallOptions = new List<(Vector3, Quaternion, Vector2Int)>();
+
+            if (z + 1 < length && mazeGrid[x, z + 1] == 1)
+                wallOptions.Add((new Vector3(x * 2f, height, z * 2f + wallOffset), Quaternion.Euler(0, 0, 0), new Vector2Int(0, 1)));
+            if (z - 1 >= 0 && mazeGrid[x, z - 1] == 1)
+                wallOptions.Add((new Vector3(x * 2f, height, z * 2f - wallOffset), Quaternion.Euler(0, 180, 0), new Vector2Int(0, -1)));
+            if (x + 1 < width && mazeGrid[x + 1, z] == 1)
+                wallOptions.Add((new Vector3(x * 2f + wallOffset, height, z * 2f), Quaternion.Euler(0, 90, 0), new Vector2Int(1, 0)));
+            if (x - 1 >= 0 && mazeGrid[x - 1, z] == 1)
+                wallOptions.Add((new Vector3(x * 2f - wallOffset, height, z * 2f), Quaternion.Euler(0, -90, 0), new Vector2Int(-1, 0)));
+
+            if (wallOptions.Count == 0) continue;
+
+            var chosenWall = wallOptions[Random.Range(0, wallOptions.Count)];
+            GameObject mapObj = Instantiate(wallMapPrefab, chosenWall.pos, chosenWall.rot, transform);
+            WallMapPlaque plaque = mapObj.GetComponent<WallMapPlaque>();
+            if (plaque != null)
+            {
+                plaque.BuildLocalMap(mazeGrid, width, length, cell, chosenWall.forward, mapRadius, doorCells, exitCell, showDoorsOnMap);
+            }
+
+            placedMapPositions.Add(cellWorldPos);
         }
     }
 }
