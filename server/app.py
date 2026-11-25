@@ -1,13 +1,12 @@
 import base64
 import hashlib
 import hmac
-import json
 import os
 import re
 import secrets
 import smtplib
 import threading
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+import time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from functools import wraps
@@ -16,22 +15,20 @@ import jwt
 import requests
 from dotenv import load_dotenv
 from flask import Flask, g, jsonify, render_template, request
-from google import genai
-from google.genai import types
 from postgrest.exceptions import APIError
-from pydantic import BaseModel
 from supabase import create_client
 from werkzeug.security import check_password_hash, generate_password_hash
 
 load_dotenv()
+
+from evaluator import evaluate  # cevap değerlendirme mantığı (Gemini + yerel kontrol)
 
 SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_SERVICE_KEY = os.environ["SUPABASE_SERVICE_KEY"]  # server only, never put in Unity
 CLERK_PUBLISHABLE_KEY = os.environ["CLERK_PUBLISHABLE_KEY"]
 CLERK_SECRET_KEY = os.environ["CLERK_SECRET_KEY"]
 STUDENT_TOKEN_SECRET = os.environ["STUDENT_TOKEN_SECRET"]  # signs student login tokens
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+# GEMINI_API_KEY, GEMINI_MODELS ve GEMINI_RPM_PER_MODEL evaluator.py tarafından .env'den okunur.
 
 # The Clerk "frontend API" domain is encoded inside the publishable key.
 CLERK_FRONTEND_API = (
@@ -40,7 +37,6 @@ CLERK_FRONTEND_API = (
 jwks_client = jwt.PyJWKClient(f"https://{CLERK_FRONTEND_API}/.well-known/jwks.json")
 
 db = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
-gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 app = Flask(__name__)
 
 # No 0/O, 1/I/L so codes are easy to read out loud in a classroom.
@@ -446,6 +442,7 @@ def delete_room(room_code):
     db.table("scores").delete().eq("room_code", code).execute()
     db.table("questions").delete().eq("room_code", code).execute()
     db.table("rooms").delete().eq("room_code", code).execute()
+    _question_cache.clear()
     return jsonify({"deleted": code})
 
 
@@ -480,6 +477,7 @@ def delete_question(room_code, question_id):
     if not room:
         return error("Oda bulunamadı.", 404)
     db.table("questions").delete().eq("id", question_id).eq("room_code", room["room_code"]).execute()
+    _question_cache.pop(question_id, None)  # silinen sorunun önbelleği kalmasın
     return jsonify({"deleted": question_id})
 
 
@@ -720,76 +718,29 @@ def get_questions(room_code):
     )
 
 
-class EvaluationResult(BaseModel):
-    is_correct: bool
-    feedback: str
+# ---------------------------------------------------------------- answer evaluation
+# Değerlendirme mantığının tamamı evaluator.py içindedir (yerel hızlı yol, önbellek, Gemini, yedek kontrol).
+
+_question_cache = {}  # soru_id -> (zaman, soru_metni, doğru_cevap); her cevapta DB'ye gitmemek için
+_QUESTION_CACHE_SECONDS = 300
 
 
-EVALUATOR_SYSTEM_PROMPT = """
-Sen bir eğitici labirent oyununda öğrencilerin verdiği cevapları değerlendiren uzman bir sınav gözetmenisin.
-Sana soru metni, öğretmenin belirlediği referans cevap ve öğrencinin yazdığı cevap verilecek.
-
-Değerlendirme kuralları:
-1. Tek kelimelik veya kısa cevaplarda: Küçük yazım hatalarını, Türkçe karakter eksikliklerini ve büyük/küçük harf farklarını tolere et.
-2. Kod yazma sorularında: Değişken isimleri, boşluklar veya döngü tercihleri (for/while gibi) farklı olsa bile algoritma ve sözdizimi (syntax) mantıksal olarak doğruysa kabul et.
-3. Tanım ve yorum sorularında: Birebir ezber cümle arama; öğrenci temel kavramı ve ana fikri doğru açıkladıysa kabul et.
-4. Matematik sorularında: Sayısal olarak eşdeğer ifadeleri (örneğin 0.5 ile 1/2) doğru kabul et.
-5. Yanlış, eksik veya alakasız cevaplarda is_correct değerini false yap.
-
-Geri bildirim (feedback) kuralı:
-- Öğrenciye hitaben Türkçe, en fazla 1 kısa cümle yaz.
-- Cevap yanlışsa doğrudan cevabı söylemeden nerede hata yaptığını kısaca belirt.
-""".strip()
-
-_ai_executor = ThreadPoolExecutor(max_workers=4)
-
-
-def _normalize_text(text):
-    tr_map = str.maketrans("İIıŞşĞğÜüÖöÇç", "iiissgguuoocc")
-    cleaned = (text or "").strip().translate(tr_map).lower()
-    cleaned = re.sub(r"[^\w\s.,/-]", "", cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()
-
-
-def _ask_gemini(prompt):
-    models_to_try = list(dict.fromkeys([GEMINI_MODEL, "gemini-2.5-flash", "gemini-2.5-flash-lite"]))
-    last_exc = None
-    for model_name in models_to_try:
-        try:
-            response = gemini_client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=EVALUATOR_SYSTEM_PROMPT,
-                    temperature=0.0,
-                    max_output_tokens=100,
-                    response_mime_type="application/json",
-                    response_schema=EvaluationResult,
-                ),
-            )
-            return json.loads(response.text)
-        except Exception as exc:
-            last_exc = exc
-            print(f"[GEMINI ROTATION - {model_name} atlandı] {exc}")
-    raise last_exc
-
-
-def _fallback_check(norm_student, ref_answer):
-    alternatives = [alt.strip() for alt in ref_answer.split("|") if alt.strip()]
-    if not alternatives:
-        alternatives = [ref_answer]
-
-    for alt in alternatives:
-        norm_alt = _normalize_text(alt)
-        if not norm_alt:
-            continue
-        if norm_student == norm_alt:
-            return True
-        if re.search(rf"\b{re.escape(norm_alt)}\b", norm_student):
-            return True
-        if len(norm_alt) >= 4 and norm_alt in norm_student:
-            return True
-    return False
+def get_question_cached(question_id):
+    cached = _question_cache.get(question_id)
+    if cached and time.monotonic() - cached[0] < _QUESTION_CACHE_SECONDS:
+        return cached[1], cached[2]
+    result = (
+        db.table("questions")
+        .select("question_text, correct_answer")
+        .eq("id", question_id)
+        .limit(1)
+        .execute()
+    )
+    if not result.data:
+        return None
+    row = result.data[0]
+    _question_cache[question_id] = (time.monotonic(), row["question_text"], row["correct_answer"] or "")
+    return row["question_text"], row["correct_answer"] or ""
 
 
 @app.post("/api/evaluate")
@@ -801,58 +752,21 @@ def evaluate_answer():
     if question_id is None:
         return error("Geçerli bir question_id gerekli.")
     if not student_answer:
-        return jsonify({"is_correct": False, "feedback": "Lütfen bir cevap yazın."})
+        return jsonify({"is_correct": False, "feedback": "Lütfen bir cevap yazın.", "retry": False})
 
-    result = (
-        db.table("questions")
-        .select("question_text, correct_answer")
-        .eq("id", question_id)
-        .limit(1)
-        .execute()
-    )
-    if not result.data:
+    question = get_question_cached(question_id)
+    if question is None:
         return error("Soru bulunamadı.", 404)
 
-    question = result.data[0]
-    ref_answer = (question["correct_answer"] or "").strip()
-    norm_student = _normalize_text(student_answer)
+    question_text, ref_answer = question
+    result = evaluate(question_id, question_text, ref_answer, student_answer)
 
-    # 1. HIZLI YOL: Birebir eşleşme veya kısa cevapta referans kelime doğrudan geçiyorsa anında onayla (0.01 sn)
-    if norm_student and len(norm_student.split()) <= 5 and _fallback_check(norm_student, ref_answer):
-        return jsonify({"is_correct": True, "feedback": ""})
+    # AI ulaşılamadı ve cevaptan emin olunamadı: 200 yerine 503 dön.
+    # Unity 503'ü "yapay zeka yoğun, tekrar dene" diye gösterir; puan kırmaz ve yazılan cevabı silmez.
+    if result.get("retry"):
+        return jsonify(result), 503
 
-    prompt = (
-        f"SORU:\n{question['question_text']}\n\n"
-        f"ÖĞRETMENİN REFERANS CEVABI (\" / \" ile ayrılanların her biri kabul edilir):\n"
-        f"{' / '.join(part.strip() for part in ref_answer.split('|'))}\n\n"
-        f"ÖĞRENCİNİN CEVABI:\n{student_answer}"
-    )
-
-    # 2. YAPAY ZEKA YOLU: En fazla 2.5 saniye bekle
-    future = _ai_executor.submit(_ask_gemini, prompt)
-    try:
-        verdict = future.result(timeout=2.5)
-        return jsonify(
-            {
-                "is_correct": bool(verdict.get("is_correct", False)),
-                "feedback": str(verdict.get("feedback", "")).strip(),
-            }
-        )
-    except FuturesTimeout:
-        print("[GEMINI TIMEOUT] 2.5 saniye aşıldı, yedek kontrole geçiliyor.")
-    except Exception as exc:
-        print(f"[GEMINI ERROR] {exc}")
-
-    # 3. YEDEK KATMAN: Yapay zeka yoğun/yavaşsa oyuncuyu kilitlemeden yedek kontrol uygula
-    if _fallback_check(norm_student, ref_answer):
-        return jsonify({"is_correct": True, "feedback": ""})
-
-    return jsonify(
-        {
-            "is_correct": False,
-            "feedback": "Cevabını biraz daha net ve kısa yazarak tekrar dene.",
-        }
-    )
+    return jsonify(result)
 
 
 @app.post("/api/rooms/<room_code>/scores")
@@ -960,4 +874,6 @@ def leaderboard(room_code):
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5000)
+    # Debug modu uzaktan kod çalıştırmaya izin verebildiği için varsayılan KAPALI.
+    # Geliştirirken otomatik yeniden başlatma istersen .env dosyasına FLASK_DEBUG=1 ekle.
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1", port=5000)
