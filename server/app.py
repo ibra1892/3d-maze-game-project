@@ -22,6 +22,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 load_dotenv()
 
 from evaluator import evaluate  # cevap değerlendirme mantığı (Gemini + yerel kontrol)
+from question_generator import GenerationError, MAX_PDF_BYTES, generate_questions  # PDF'ten soru taslağı
 
 SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_SERVICE_KEY = os.environ["SUPABASE_SERVICE_KEY"]  # server only, never put in Unity
@@ -38,6 +39,7 @@ jwks_client = jwt.PyJWKClient(f"https://{CLERK_FRONTEND_API}/.well-known/jwks.js
 
 db = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = MAX_PDF_BYTES + 1024 * 1024  # PDF uploads for question generation
 
 # No 0/O, 1/I/L so codes are easy to read out loud in a classroom.
 ROOM_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -51,6 +53,12 @@ MAX_OPEN_WINDOW_DAYS = 90
 # A game that starts just before the room closes may finish after it, so scores are still
 # accepted for the game duration plus this many minutes after ends_at.
 SCORE_GRACE_MINUTES = 5
+
+# How many times one student may enter a room (chosen by the teacher). None = unlimited.
+MAX_ATTEMPTS_LIMIT = 20
+
+# Nicknames are shown on leaderboards instead of real names.
+NICKNAME_PATTERN = re.compile(r"^[\w .\-]{3,16}$")
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 STUDENT_TOKEN_DAYS = 30
@@ -173,7 +181,30 @@ def public_student(row):
         "first_name": row["first_name"],
         "last_name": row["last_name"],
         "email": row["email"],
+        "nickname": row.get("nickname") or "",
     }
+
+
+def parse_nickname(value):
+    """A cleaned nickname, or raises ValueError with a message for the student."""
+    nickname = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not NICKNAME_PATTERN.match(nickname) or not re.search(r"[^\W\d_]", nickname):
+        raise ValueError("Takma ad 3-16 karakter olmalı; harf, rakam, boşluk, nokta, - ve _ kullanılabilir.")
+    return nickname
+
+
+def is_nickname_conflict(exc):
+    return getattr(exc, "code", None) == "23505" and "nickname" in str(exc).lower()
+
+
+def parse_max_attempts(value):
+    """Entry limit from the teacher page: None (unlimited) or 1..MAX_ATTEMPTS_LIMIT."""
+    if value in (None, "", 0, "0", "unlimited"):
+        return None
+    number = to_int(value, 1, MAX_ATTEMPTS_LIMIT)
+    if number is None:
+        raise ValueError(f"Giriş hakkı 1 ile {MAX_ATTEMPTS_LIMIT} arasında ya da sınırsız olmalı.")
+    return number
 
 
 def require_student(view):
@@ -259,6 +290,7 @@ def public_room(room, added_question_count=None):
         "question_count": room["question_count"],
         "starts_at": room.get("starts_at"),
         "ends_at": room.get("ends_at"),
+        "max_attempts": room.get("max_attempts"),
         "status": room_state(room),
         "created_at": room.get("created_at"),
     }
@@ -360,6 +392,7 @@ def create_room():
         return error("Oyun süresi 1 ile 180 dakika arasında olmalı.")
     try:
         starts_at, ends_at = parse_open_window(data, duration)
+        max_attempts = parse_max_attempts(data.get("max_attempts"))
     except ValueError as exc:
         return error(str(exc))
 
@@ -376,6 +409,7 @@ def create_room():
                         "question_count": question_count,
                         "starts_at": starts_at.isoformat(),
                         "ends_at": ends_at.isoformat(),
+                        "max_attempts": max_attempts,
                     }
                 )
                 .execute()
@@ -390,24 +424,29 @@ def create_room():
 @app.patch("/api/rooms/<room_code>")
 @require_teacher
 def update_room_window(room_code):
-    """Change when the room is open, or close it right now."""
+    """Change when the room is open (or close it right now) and/or the entry limit."""
     room = get_owned_room(room_code)
     if not room:
         return error("Oda bulunamadı.", 404)
     data = request.get_json(silent=True) or {}
+    changes = {}
 
-    if data.get("close_now"):
-        now = datetime.now(timezone.utc)
-        starts_at = parse_db_time(room.get("starts_at"))
-        changes = {"ends_at": now.isoformat()}
-        if not starts_at or starts_at >= now:  # the window must stay valid (ends after it starts)
-            changes["starts_at"] = (now - timedelta(seconds=1)).isoformat()
-    else:
-        try:
+    try:
+        if data.get("close_now"):
+            now = datetime.now(timezone.utc)
+            starts_at = parse_db_time(room.get("starts_at"))
+            changes["ends_at"] = now.isoformat()
+            if not starts_at or starts_at >= now:  # the window must stay valid (ends after it starts)
+                changes["starts_at"] = (now - timedelta(seconds=1)).isoformat()
+        elif "starts_at" in data or "ends_at" in data:
             starts_at, ends_at = parse_open_window(data, room["duration_minutes"])
-        except ValueError as exc:
-            return error(str(exc))
-        changes = {"starts_at": starts_at.isoformat(), "ends_at": ends_at.isoformat()}
+            changes.update(starts_at=starts_at.isoformat(), ends_at=ends_at.isoformat())
+        if "max_attempts" in data:
+            changes["max_attempts"] = parse_max_attempts(data["max_attempts"])
+    except ValueError as exc:
+        return error(str(exc))
+    if not changes:
+        return error("Değiştirilecek bir şey yok.")
 
     result = db.table("rooms").update(changes).eq("room_code", room["room_code"]).execute()
     return jsonify({"room": public_room(result.data[0])})
@@ -440,6 +479,7 @@ def delete_room(room_code):
     code = room["room_code"]
     # scores and questions reference the room, so they must be deleted first
     db.table("scores").delete().eq("room_code", code).execute()
+    db.table("attempts").delete().eq("room_code", code).execute()
     db.table("questions").delete().eq("room_code", code).execute()
     db.table("rooms").delete().eq("room_code", code).execute()
     _question_cache.clear()
@@ -487,17 +527,73 @@ def list_scores(room_code):
     room = get_owned_room(room_code)
     if not room:
         return error("Oda bulunamadı.", 404)
-    result = (
+    scores = (
         db.table("scores")
         .select(
-            "player_name, score, failed_attempts, hints_used, duration_seconds, "
+            "student_id, attempt_id, player_name, score, failed_attempts, hints_used, duration_seconds, "
             "solved_question_count, total_question_count, won, completed_at"
         )
         .eq("room_code", room["room_code"])
         .order("completed_at", desc=True)
         .execute()
+        .data
     )
-    return jsonify({"scores": result.data})
+
+    # The teacher sees the real name and the nickname, and which entry of the student it was.
+    attempts = (
+        db.table("attempts")
+        .select("id, student_id, started_at")
+        .eq("room_code", room["room_code"])
+        .order("started_at")
+        .execute()
+        .data
+    )
+    attempt_number, used = {}, {}
+    for attempt in attempts:
+        used[attempt["student_id"]] = used.get(attempt["student_id"], 0) + 1
+        attempt_number[attempt["id"]] = used[attempt["student_id"]]
+
+    student_ids = list({row["student_id"] for row in scores if row["student_id"] is not None})
+    students = {}
+    if student_ids:
+        for row in db.table("students").select("id, first_name, last_name, nickname").in_("id", student_ids).execute().data:
+            students[row["id"]] = row
+
+    for row in scores:
+        student = students.get(row["student_id"])
+        if student:
+            row["player_name"] = f"{student['first_name']} {student['last_name']}"
+        row["nickname"] = (student or {}).get("nickname") or ""
+        row["attempt_number"] = attempt_number.get(row.pop("attempt_id"))
+        row.pop("student_id")
+    return jsonify({"scores": scores, "max_attempts": room.get("max_attempts")})
+
+
+@app.post("/api/rooms/<room_code>/generate-questions")
+@require_teacher
+def generate_room_questions(room_code):
+    """Reads an uploaded PDF with Gemini and returns draft questions. Nothing is saved:
+    the teacher reviews the drafts and saves the ones they want."""
+    room = get_owned_room(room_code)
+    if not room:
+        return error("Oda bulunamadı.", 404)
+    upload = request.files.get("pdf")
+    if not upload:
+        return error("Bir PDF dosyası seçin.")
+
+    existing = (
+        db.table("questions").select("id", count="exact").eq("room_code", room["room_code"]).execute().count
+    )
+    free = room["question_count"] - existing
+    if free <= 0:
+        return error(f"Bu oda dolu. {room['question_count']} soru için kuruldu.")
+    count = to_int(request.form.get("count"), 1, free, default=free)
+
+    try:
+        drafts = generate_questions(upload.read(), count, request.form.get("note", ""))
+    except GenerationError as exc:
+        return error(str(exc), 502)
+    return jsonify({"questions": drafts})
 
 
 # ---------------------------------------------------------------- student accounts (Unity)
@@ -518,6 +614,12 @@ def register_student():
         return error("Şifre 8 ile 128 karakter arasında olmalı.")
     if data.get("password_confirm") is not None and data["password_confirm"] != password:
         return error("Şifreler birbiriyle eşleşmiyor.")
+    nickname = None
+    if data.get("nickname"):  # optional here; the game asks for one if it is missing
+        try:
+            nickname = parse_nickname(data["nickname"])
+        except ValueError as exc:
+            return error(str(exc))
 
     try:
         result = (
@@ -527,12 +629,15 @@ def register_student():
                     "first_name": first_name,
                     "last_name": last_name,
                     "email": email,
+                    "nickname": nickname,
                     "password_hash": generate_password_hash(password),
                 }
             )
             .execute()
         )
     except APIError as exc:
+        if is_nickname_conflict(exc):
+            return error("Bu takma ad alınmış, başka bir tane seç.", 409)
         if getattr(exc, "code", None) == "23505":  # unique violation: email already used
             return error("Bu e-posta ile açılmış bir hesap zaten var.", 409)
         raise
@@ -563,6 +668,24 @@ def login_student():
 def student_profile():
     """Unity calls this on start-up to check that the saved login is still valid."""
     return jsonify({"student": public_student(g.student)})
+
+
+@app.patch("/api/students/me")
+@require_student
+def update_student_profile():
+    """Set or change the nickname shown on leaderboards."""
+    data = request.get_json(silent=True) or {}
+    try:
+        nickname = parse_nickname(data.get("nickname"))
+    except ValueError as exc:
+        return error(str(exc))
+    try:
+        result = db.table("students").update({"nickname": nickname}).eq("id", g.student["id"]).execute()
+    except APIError as exc:
+        if is_nickname_conflict(exc):
+            return error("Bu takma ad alınmış, başka bir tane seç.", 409)
+        raise
+    return jsonify({"student": public_student(result.data[0])})
 
 
 # ---------------------------------------------------------------- password reset
@@ -685,10 +808,13 @@ def reset_password():
 
 @app.get("/api/rooms/<room_code>/questions")
 def get_questions(room_code):
-    """Students enter a room code in Unity; this returns the room's questions."""
+    """Questions without using up an entry. Only for rooms without an entry limit (and for testing the
+    game scene in the editor); the game itself uses POST /api/rooms/<code>/start."""
     room = get_room(room_code)
     if not room:
         return error("Oda bulunamadı.", 404)
+    if room.get("max_attempts"):
+        return error("Bu odaya oyunun ana menüsünden giriş yapılmalı.", 403)
     state = room_state(room)
     if state != "open":
         return jsonify(
@@ -716,6 +842,108 @@ def get_questions(room_code):
             "questions": result.data,
         }
     )
+
+
+def closed_room_response(room, state):
+    return jsonify(
+        {
+            "error": ROOM_STATE_MESSAGES[state],
+            "status": state,
+            "starts_at": room.get("starts_at"),
+            "ends_at": room.get("ends_at"),
+        }
+    ), 403
+
+
+def count_attempts(room_code, student_id):
+    return (
+        db.table("attempts")
+        .select("id", count="exact")
+        .eq("room_code", room_code)
+        .eq("student_id", student_id)
+        .execute()
+        .count
+    ) or 0
+
+
+def attempt_info(room, used):
+    limit = room.get("max_attempts")
+    return {
+        "max_attempts": limit or 0,  # 0 = unlimited (Unity's JsonUtility has no null ints)
+        "attempts_used": used,
+        "attempts_left": -1 if not limit else max(limit - used, 0),  # -1 = unlimited
+    }
+
+
+@app.get("/api/rooms/<room_code>/info")
+@require_student
+def room_info(room_code):
+    """What the menu shows before entering: is the room open, how many entries are left."""
+    room = get_room(room_code)
+    if not room:
+        return error("Oda bulunamadı.", 404)
+    state = room_state(room)
+    if state != "open":
+        return closed_room_response(room, state)
+    used = count_attempts(room["room_code"], g.student["id"])
+    return jsonify(
+        {
+            "room_code": room["room_code"],
+            "duration_minutes": room["duration_minutes"],
+            **attempt_info(room, used),
+        }
+    )
+
+
+@app.post("/api/rooms/<room_code>/start")
+@require_student
+def start_attempt(room_code):
+    """Entering the maze: uses up one entry and returns the questions for this attempt."""
+    room = get_room(room_code)
+    if not room:
+        return error("Oda bulunamadı.", 404)
+    state = room_state(room)
+    if state != "open":
+        return closed_room_response(room, state)
+    if not g.student.get("nickname"):
+        return jsonify({"error": "Önce bir takma ad seç.", "code": "nickname_required"}), 428
+
+    questions = (
+        db.table("questions")
+        .select("id, question_text, hint, difficulty")
+        .eq("room_code", room["room_code"])
+        .order("id")
+        .execute()
+        .data
+    )
+    if not questions:
+        return error("Bu odada henüz soru hazırlanmamış.", 409)
+
+    used = count_attempts(room["room_code"], g.student["id"])
+    limit = room.get("max_attempts")
+    if limit and used >= limit:
+        return jsonify(
+            {"error": f"Bu odaya giriş hakkın doldu ({limit}/{limit}).", "code": "no_attempts_left", **attempt_info(room, used)}
+        ), 403
+
+    attempt = (
+        db.table("attempts")
+        .insert({"room_code": room["room_code"], "student_id": g.student["id"]})
+        .execute()
+        .data[0]
+    )
+    return jsonify(
+        {
+            "room_code": room["room_code"],
+            "duration_minutes": room["duration_minutes"],
+            "question_count": room["question_count"],
+            "starts_at": room.get("starts_at"),
+            "ends_at": room.get("ends_at"),
+            "attempt_id": attempt["id"],
+            **attempt_info(room, used + 1),
+            "questions": questions,
+        }
+    ), 201
 
 
 # ---------------------------------------------------------------- answer evaluation
@@ -775,14 +1003,24 @@ def submit_score(room_code):
     room = get_room(room_code)
     if not room:
         return error("Oda bulunamadı.", 404)
-    now = datetime.now(timezone.utc)
-    starts_at = parse_db_time(room.get("starts_at"))
-    ends_at = parse_db_time(room.get("ends_at"))
-    late_limit = ends_at + timedelta(minutes=room["duration_minutes"] + SCORE_GRACE_MINUTES) if ends_at else None
-    if (starts_at and now < starts_at) or (late_limit and now > late_limit):
-        return error("Bu oda kapalı, sonuç kaydedilemedi.", 403)
-
     data = request.get_json(silent=True) or {}
+
+    # Every score belongs to an entry started with /start: same student, same room, used once,
+    # and sent within the game time (plus a little grace) after the entry started.
+    attempt_id = to_int(data.get("attempt_id"), 1, 10**12)
+    if attempt_id is None:
+        return error("Oyun girişi bulunamadı, sonuç kaydedilemedi.", 403)
+    found = db.table("attempts").select("*").eq("id", attempt_id).limit(1).execute().data
+    attempt = found[0] if found else None
+    if not attempt or attempt["student_id"] != g.student["id"] or attempt["room_code"] != room["room_code"]:
+        return error("Oyun girişi bulunamadı, sonuç kaydedilemedi.", 403)
+    if db.table("scores").select("id").eq("attempt_id", attempt_id).limit(1).execute().data:
+        return error("Bu girişin sonucu zaten kaydedildi.", 409)
+    late_limit = parse_db_time(attempt["started_at"]) + timedelta(
+        minutes=room["duration_minutes"] + SCORE_GRACE_MINUTES
+    )
+    if datetime.now(timezone.utc) > late_limit:
+        return error("Oyun süresi çoktan dolmuş, sonuç kaydedilemedi.", 403)
 
     duration_seconds = to_int(data.get("duration_seconds"), 0, 86400)
     solved = to_int(data.get("solved_question_count"), 0, 1000)
@@ -802,6 +1040,7 @@ def submit_score(room_code):
             {
                 "room_code": room["room_code"],
                 "student_id": g.student["id"],
+                "attempt_id": attempt_id,
                 # The name comes from the account, not from the game, so it cannot be faked.
                 "player_name": f"{g.student['first_name']} {g.student['last_name']}",
                 "duration_seconds": duration_seconds,
@@ -854,12 +1093,19 @@ def leaderboard(room_code):
         if player_key not in best or sort_key < best[player_key][0]:
             best[player_key] = (sort_key, row)
 
+    # Leaderboards show nicknames only; the real name is only on the teacher page.
+    nicknames = {}
+    student_ids = [row["student_id"] for _, row in best.values() if row["student_id"] is not None]
+    if student_ids:
+        for row in db.table("students").select("id, nickname").in_("id", student_ids).execute().data:
+            nicknames[row["id"]] = row.get("nickname") or ""
+
     me = optional_student_id()
     ranked = sorted(best.values(), key=lambda item: item[0])
     entries = [
         {
             "rank": position,
-            "player_name": row["player_name"],
+            "player_name": nicknames.get(row["student_id"]) or "Gizli Kâşif",
             "score": float(row["score"] or 0),
             "solved_question_count": row["solved_question_count"],
             "total_question_count": row["total_question_count"],

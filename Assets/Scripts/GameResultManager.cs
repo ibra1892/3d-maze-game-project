@@ -68,6 +68,7 @@ public class GameResultManager : MonoBehaviour
         public bool won;
         public float score;
         public int failed_attempts;
+        public int attempt_id;
         public int hints_used;
     }
 
@@ -236,6 +237,7 @@ public class GameResultManager : MonoBehaviour
             won = won,
             score = Mathf.Round(CalculateFinalScore() * 10f) / 10f, // ekrandaki gibi tek ondalık
             failed_attempts = failedAttempts,
+            attempt_id = GameSession.AttemptId,
             hints_used = hintsUsed
         };
 
@@ -250,6 +252,8 @@ public class GameResultManager : MonoBehaviour
             DurationSeconds = payload.duration_seconds,
             FailedAttempts = payload.failed_attempts,
             HintsUsed = payload.hints_used,
+            MaxAttempts = GameSession.MaxAttempts,
+            AttemptsLeft = GameSession.AttemptsLeft,
             Saved = false
         };
 
@@ -301,7 +305,8 @@ public class GameResultManager : MonoBehaviour
                 Debug.LogWarning($"[GameResultManager] Sonuç gönderilemedi ({request.responseCode}): {request.error} {request.downloadHandler?.text}");
                 string reason = request.responseCode == 0 ? "sunucuya ulaşılamadı"
                               : request.responseCode == 401 ? "oturumun süresi dolmuş, tekrar giriş yap"
-                              : request.responseCode == 403 ? "oda kapanmış"
+                              : request.responseCode == 403 ? "oyun süresi geçmiş ya da giriş bulunamadı"
+                              : request.responseCode == 409 ? "bu girişin sonucu zaten kaydedilmiş"
                               : "sunucu kabul etmedi";
                 message = "Sonuç kaydedilemedi (" + reason + ").";
                 isError = true;

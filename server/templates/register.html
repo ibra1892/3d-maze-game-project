@@ -20,6 +20,11 @@
         </div>
       </div>
       <div class="field">
+        <label for="nickname">Takma Ad</label>
+        <input id="nickname" name="nickname" required minlength="3" maxlength="16" autocomplete="nickname" placeholder="örn: GeceKuşu">
+        <p class="helper">Sıralamada gerçek adın yerine bu görünür. 3-16 karakter; sonradan oyundan değiştirebilirsin.</p>
+      </div>
+      <div class="field">
         <label for="email">E-posta</label>
         <input id="email" name="email" type="email" required autocomplete="email">
       </div>
@@ -63,7 +68,7 @@
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!form.checkValidity()) {
-      show("Lütfen bütün alanları doldurun (şifre en az 8 karakter).", true);
+      show("Lütfen bütün alanları doldurun (takma ad en az 3, şifre en az 8 karakter).", true);
       return;
     }
     if (password.value !== passwordConfirm.value) {

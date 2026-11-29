@@ -70,6 +70,16 @@
   .questions .text .chip { margin-right: 8px; vertical-align: 2px; }
   .questions .detail { margin: 0; grid-column: 1; color: var(--ink-muted); font-size: .93rem; }
 
+  /* AI drafts */
+  .drafts { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 14px; }
+  .drafts li { padding: 14px; border: 1px dashed #A8875C; border-radius: 6px; background: rgba(255, 250, 238, 0.45); }
+  .drafts .field { margin-bottom: 10px; }
+  .drafts textarea { min-height: 64px; }
+  .draft-actions { display: flex; gap: 8px; justify-content: flex-end; }
+  .loading { display: inline-block; width: 16px; height: 16px; border: 3px solid rgba(110, 73, 9, 0.25); border-top-color: var(--gold-dark); border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -3px; margin-right: 8px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .nick { display: block; font-size: .82rem; color: var(--ink-muted); }
+
   /* Results */
   .table-wrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; }
@@ -106,6 +116,17 @@
           </div>
         </div>
         <div class="field">
+          <label for="new-attempts">Giriş Hakkı</label>
+          <select id="new-attempts">
+            <option value="1">1 kez</option>
+            <option value="2">2 kez</option>
+            <option value="3">3 kez</option>
+            <option value="5">5 kez</option>
+            <option value="" selected>Sınırsız</option>
+          </select>
+          <p class="helper">Bir öğrencinin bu odaya en fazla kaç kez girebileceği.</p>
+        </div>
+        <div class="field">
           <label for="new-starts">Açılış</label>
           <input id="new-starts" type="datetime-local">
         </div>
@@ -137,7 +158,17 @@
       </div>
 
       <section class="panel">
-        <h2>Açık Kalma Zamanı</h2>
+        <h2>Oda Ayarları</h2>
+        <div class="field">
+          <label for="edit-attempts">Giriş Hakkı</label>
+          <select id="edit-attempts">
+            <option value="1">1 kez (sınav)</option>
+            <option value="2">2 kez</option>
+            <option value="3">3 kez</option>
+            <option value="5">5 kez</option>
+            <option value="">Sınırsız (çalışma)</option>
+          </select>
+        </div>
         <div class="row">
           <div class="field">
             <label for="edit-starts">Açılış</label>
@@ -149,10 +180,40 @@
           </div>
         </div>
         <div class="actions">
-          <button id="save-window" class="btn" type="button">Zamanı Kaydet</button>
+          <button id="save-window" class="btn" type="button">Ayarları Kaydet</button>
           <button id="close-now" class="btn secondary" type="button">Odayı Şimdi Kapat</button>
         </div>
         <p id="window-message" class="message" role="status"></p>
+      </section>
+
+      <section class="panel">
+        <h2>PDF'ten Soru Üret</h2>
+        <p class="lead" style="margin-bottom:14px">Ders notunu yükleyin, yapay zeka sorular hazırlasın. Sorular siz kaydedene kadar odaya eklenmez; önce kontrol edip düzeltebilirsiniz.</p>
+        <div class="field">
+          <label for="ai-pdf">PDF Dosyası</label>
+          <input id="ai-pdf" type="file" accept="application/pdf,.pdf">
+          <p class="helper">En fazla 15 MB.</p>
+        </div>
+        <div class="row">
+          <div class="field">
+            <label for="ai-count">Soru Sayısı</label>
+            <input id="ai-count" type="number" min="1" max="20" value="1">
+            <p class="helper" id="ai-free"></p>
+          </div>
+          <div class="field">
+            <label for="ai-note">Not <span style="font-weight:400; color:var(--ink-muted)">(isteğe bağlı)</span></label>
+            <input id="ai-note" maxlength="500" placeholder="örn: Sadece 3. ünite, kolay sorular">
+          </div>
+        </div>
+        <button id="ai-generate" class="btn" type="button">Soruları Üret</button>
+        <p id="ai-message" class="message" role="status"></p>
+        <div id="ai-drafts-box" hidden>
+          <div class="panel-head" style="margin-top:18px">
+            <h2 style="font-size:1.15rem">Taslak Sorular</h2>
+            <button id="ai-save-all" class="btn small" type="button">Hepsini Kaydet</button>
+          </div>
+          <ul id="ai-drafts" class="drafts"></ul>
+        </div>
       </section>
 
       <section class="panel">
@@ -203,7 +264,7 @@
           <table id="score-table" hidden>
             <thead>
               <tr>
-                <th>Öğrenci</th><th>Skor</th><th>Çözülen</th><th>Hatalı</th><th>İpucu</th><th>Süre</th><th>Durum</th><th>Bitirme</th>
+                <th>Öğrenci</th><th>Giriş</th><th>Skor</th><th>Çözülen</th><th>Hatalı</th><th>İpucu</th><th>Süre</th><th>Durum</th><th>Bitirme</th>
               </tr>
             </thead>
             <tbody id="score-list"></tbody>
@@ -311,7 +372,8 @@
         formFieldAction__forgotPassword: "Şifremi unuttum",
         formButtonPrimary: "Devam",
         dividerText: "veya",
-        socialButtonsBlockButton: "{{provider|titleize}} ile devam et",
+        // "{" + "{" keeps Flask (Jinja) from reading Clerk's placeholder as its own template tag
+        socialButtonsBlockButton: "{" + "{provider|titleize}} ile devam et",
         signIn: {
           start: { actionText: "Hesabınız yok mu?", actionLink: "Kayıt olun" },
           password: { actionLink: "Başka bir yöntem kullan" },
@@ -399,10 +461,15 @@
     $("#room-code").textContent = room.room_code;
     $("#room-status").className = `chip ${status}`;
     $("#room-status").textContent = STATUS_NAMES[status];
-    $("#room-summary").textContent = `${room.duration_minutes} dk oyun · ${questionCount} / ${room.question_count} soru`;
+    const attempts = room.max_attempts ? `${room.max_attempts} giriş hakkı` : "sınırsız giriş";
+    $("#room-summary").textContent = `${room.duration_minutes} dk oyun · ${questionCount} / ${room.question_count} soru · ${attempts}`;
     $("#room-window").textContent = windowText(room);
     $("#close-now").disabled = status === "ended";
     if (!fillInputs) return;
+    const select = $("#edit-attempts");
+    const value = room.max_attempts ? String(room.max_attempts) : "";
+    if (![...select.options].some((o) => o.value === value)) select.add(new Option(`${value} kez`, value)); // a value set elsewhere
+    select.value = value;
     if (room.starts_at && room.ends_at) {
       $("#edit-starts").value = toInputValue(new Date(room.starts_at));
       $("#edit-ends").value = toInputValue(new Date(room.ends_at));
@@ -416,7 +483,8 @@
     selectedCode = code;
     renderRoomList();
     $("#room-detail").hidden = false;
-    ["#window-message", "#question-message"].forEach((id) => setMessage(id, ""));
+    ["#window-message", "#question-message", "#ai-message"].forEach((id) => setMessage(id, ""));
+    clearDrafts();
     await Promise.all([loadQuestions(), loadScores()]);
   }
 
@@ -435,6 +503,12 @@
     renderRoomHeader(room, questions.length);
 
     const isFull = questions.length >= room.question_count;
+    const free = Math.max(room.question_count - questions.length, 0);
+    freeSlots = free;
+    $("#ai-count").max = String(Math.max(free, 1));
+    $("#ai-count").value = String(Math.max(Math.min(Number($("#ai-count").value) || free, free), 1));
+    $("#ai-free").textContent = isFull ? "Oda dolu." : `Odada ${free} boş yer var.`;
+    $("#ai-generate").disabled = isFull;
     $("#question-form button[type=submit]").disabled = isFull;
     $("#room-full").hidden = !isFull;
     $("#questions-title").textContent = `Sorular (${questions.length} / ${room.question_count})`;
@@ -480,7 +554,8 @@
     $("#score-list").replaceChildren(
       ...scores.map((s) =>
         el("tr", {},
-          el("td", {}, s.player_name),
+          el("td", {}, s.player_name, s.nickname ? el("span", { class: "nick" }, `“${s.nickname}”`) : null),
+          el("td", {}, s.attempt_number ? `${s.attempt_number}.` : "–"),
           el("td", {}, s.score == null ? "–" : Number(s.score).toFixed(1)),
           el("td", {}, `${s.solved_question_count} / ${s.total_question_count}`),
           el("td", {}, String(s.failed_attempts ?? "–")),
@@ -492,6 +567,124 @@
       )
     );
   }
+
+  // ---------- questions from a PDF (AI drafts, saved only when the teacher says so)
+
+  let freeSlots = 0;
+
+  function clearDrafts() {
+    $("#ai-drafts").replaceChildren();
+    $("#ai-drafts-box").hidden = true;
+  }
+
+  function draftItem(draft) {
+    const field = (labelText, input) => el("div", { class: "field" }, el("label", {}, labelText), input);
+    const text = el("textarea", {}); text.value = draft.question_text;
+    const answer = el("input", {}); answer.value = draft.correct_answer;
+    const hint = el("input", { placeholder: "İpucu (isteğe bağlı)" }); hint.value = draft.hint || "";
+    const difficulty = el("select", {},
+      ...Object.entries(DIFFICULTY_NAMES).map(([value, name]) => {
+        const option = new Option(name, value);
+        option.selected = value === draft.difficulty;
+        return option;
+      })
+    );
+    const item = el("li", {},
+      field("Soru", text),
+      el("div", { class: "row" }, field("Doğru Cevap (virgülle ayırın)", answer), field("Zorluk", difficulty)),
+      field("İpucu", hint),
+      el("div", { class: "draft-actions" },
+        el("button", { class: "btn secondary small", type: "button", onclick: () => removeDraft(item) }, "At"),
+        el("button", { class: "btn small", type: "button", onclick: () => saveDraft(item) }, "Kaydet")
+      )
+    );
+    item.read = () => ({
+      question_text: text.value.trim(),
+      correct_answer: answer.value.trim(),
+      hint: hint.value.trim(),
+      difficulty: difficulty.value,
+    });
+    return item;
+  }
+
+  function removeDraft(item) {
+    item.remove();
+    if (!$("#ai-drafts").children.length) $("#ai-drafts-box").hidden = true;
+  }
+
+  async function saveDraft(item, reload = true) {
+    const question = item.read();
+    if (!question.question_text || !question.correct_answer) {
+      setMessage("#ai-message", "Taslakta soru ve doğru cevap boş olamaz.", true);
+      return false;
+    }
+    try {
+      await api(`/api/rooms/${selectedCode}/questions`, { method: "POST", body: JSON.stringify(question) });
+      removeDraft(item);
+      if (reload) {
+        setMessage("#ai-message", "Soru kaydedildi.");
+        await loadQuestions();
+      }
+      return true;
+    } catch (err) {
+      setMessage("#ai-message", err.message, true);
+      return false;
+    }
+  }
+
+  $("#ai-generate").addEventListener("click", async () => {
+    const file = $("#ai-pdf").files[0];
+    if (!file) {
+      setMessage("#ai-message", "Önce bir PDF dosyası seçin.", true);
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setMessage("#ai-message", "PDF en fazla 15 MB olabilir.", true);
+      return;
+    }
+    const code = selectedCode;
+    const button = $("#ai-generate");
+    button.disabled = true;
+    clearDrafts();
+    const message = $("#ai-message");
+    message.className = "message";
+    message.replaceChildren(el("span", { class: "loading" }), "PDF okunuyor ve sorular hazırlanıyor, bu 1 dakika kadar sürebilir...");
+
+    const form = new FormData();
+    form.append("pdf", file);
+    form.append("count", $("#ai-count").value);
+    form.append("note", $("#ai-note").value);
+    try {
+      const token = await Clerk.session.getToken();
+      const response = await fetch(`/api/rooms/${code}/generate-questions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      });
+      const body = await response.json().catch(() => ({}));
+      if (response.status === 413) throw new Error("PDF en fazla 15 MB olabilir.");
+      if (!response.ok) throw new Error(body.error || "Sorular üretilemedi.");
+      if (code !== selectedCode) return;
+      $("#ai-drafts").replaceChildren(...body.questions.map(draftItem));
+      $("#ai-drafts-box").hidden = false;
+      setMessage("#ai-message", `${body.questions.length} taslak soru hazır. Kontrol edip kaydedin.`);
+    } catch (err) {
+      setMessage("#ai-message", err.message === "Failed to fetch" ? "Sunucuya ulaşılamadı." : err.message, true);
+    } finally {
+      button.disabled = freeSlots === 0;
+    }
+  });
+
+  $("#ai-save-all").addEventListener("click", async () => {
+    const items = [...$("#ai-drafts").children];
+    let saved = 0;
+    for (const item of items) {
+      if (!(await saveDraft(item, false))) break; // stop at the first problem (e.g. the room is full)
+      saved++;
+    }
+    await loadQuestions();
+    if (saved === items.length) setMessage("#ai-message", `${saved} soru kaydedildi.`);
+  });
 
   // ---------- events
 
@@ -505,6 +698,7 @@
         body: JSON.stringify({
           duration_minutes: Number($("#duration").value),
           question_count: Number($("#question-count").value),
+          max_attempts: $("#new-attempts").value ? Number($("#new-attempts").value) : null,
           starts_at: fromInputValue($("#new-starts").value),
           ends_at: fromInputValue($("#new-ends").value),
         }),
@@ -522,15 +716,15 @@
 
   $("#save-window").addEventListener("click", async () => {
     try {
-      const { room } = await api(`/api/rooms/${selectedCode}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          starts_at: fromInputValue($("#edit-starts").value),
-          ends_at: fromInputValue($("#edit-ends").value),
-        }),
-      });
+      const changes = { max_attempts: $("#edit-attempts").value ? Number($("#edit-attempts").value) : null };
+      // Older rooms may have no opening times; only send them when at least one is filled in.
+      if ($("#edit-starts").value || $("#edit-ends").value) {
+        changes.starts_at = fromInputValue($("#edit-starts").value);
+        changes.ends_at = fromInputValue($("#edit-ends").value);
+      }
+      const { room } = await api(`/api/rooms/${selectedCode}`, { method: "PATCH", body: JSON.stringify(changes) });
       replaceRoom(room);
-      setMessage("#window-message", "Zaman kaydedildi.");
+      setMessage("#window-message", "Ayarlar kaydedildi.");
       await loadQuestions();
     } catch (err) {
       setMessage("#window-message", err.message, true);

@@ -52,7 +52,20 @@ public class MainMenu : MonoBehaviour
     private const string TokenPrefsKey = "maze_student_token";
 
     [Serializable] public class LoginRequest { public string email; public string password; }
-    [Serializable] public class StudentInfo { public string first_name; public string last_name; public string email; }
+    [Serializable] public class StudentInfo { public string first_name; public string last_name; public string email; public string nickname; }
+    [Serializable] public class NicknameRequest { public string nickname; }
+
+    // GET /api/rooms/<code>/info and POST /api/rooms/<code>/start (the questions are read by QuestionManager)
+    [Serializable]
+    public class AttemptInfo
+    {
+        public string room_code;
+        public int attempt_id;
+        public int max_attempts;   // 0 = unlimited
+        public int attempts_used;
+        public int attempts_left;  // -1 = unlimited
+        public string code;        // e.g. "nickname_required", "no_attempts_left"
+    }
     [Serializable] public class AuthResponse { public string token; public StudentInfo student; }
     [Serializable] public class MeResponse { public StudentInfo student; }
     [Serializable] public class ErrorResponse { public string error; }
@@ -107,6 +120,7 @@ public class MainMenu : MonoBehaviour
     private GameObject menuPanel;
     private GameObject leaderboardPanel;
     private GameObject resultPanel;
+    private GameObject nicknamePanel;
 
     private TMP_InputField emailInput;
     private TMP_InputField passwordInput;
@@ -121,6 +135,14 @@ public class MainMenu : MonoBehaviour
     private TextMeshProUGUI resultSummary;
     private TextMeshProUGUI resultBoard;
     private TextMeshProUGUI resultMessage;
+    private TMP_InputField nicknameInput;
+    private TextMeshProUGUI nicknameMessage;
+    private TextMeshProUGUI nicknameBackLabel;
+    private bool nicknameRequired;
+
+    // Rooms with an entry limit ask for a second press before an entry is used up.
+    private string pendingConfirmCode;
+    private float pendingConfirmUntil;
     private Coroutine lobbyRefreshRoutine;
 
     private TextMeshProUGUI showPasswordLabel;
@@ -256,16 +278,30 @@ public class MainMenu : MonoBehaviour
 
         GameSession.Token = token;
         GameSession.PlayerName = student.first_name + " " + student.last_name;
+        GameSession.Nickname = student.nickname ?? "";
 
         PlayerPrefs.SetString(TokenPrefsKey, token);
         PlayerPrefs.Save();
 
-        ShowMenu();
+        // Leaderboards show nicknames, so a student without one picks it first.
+        if (string.IsNullOrEmpty(GameSession.Nickname))
+        {
+            ShowNicknamePanel(true);
+        }
+        else
+        {
+            ShowMenu();
+        }
+    }
+
+    private string DisplayName
+    {
+        get { return string.IsNullOrEmpty(GameSession.Nickname) ? GameSession.PlayerName : GameSession.Nickname; }
     }
 
     private void ShowMenu()
     {
-        welcomeLabel.text = "Hoş Geldin, " + GameSession.PlayerName;
+        welcomeLabel.text = "Hoş Geldin, " + DisplayName;
 
         // e.g. "Bu oda şu an kapalı." when the game scene could not load the room
         bool hasNotice = !string.IsNullOrEmpty(GameSession.MenuNotice);
@@ -287,7 +323,9 @@ public class MainMenu : MonoBehaviour
         PlayerPrefs.DeleteKey(TokenPrefsKey);
         GameSession.Token = "";
         GameSession.PlayerName = "";
+        GameSession.Nickname = "";
         GameSession.RoomCode = "";
+        GameSession.PreloadedRoomJson = "";
         GameSession.LastResult = null;
 
         roomCodeInput.text = "";
@@ -309,53 +347,102 @@ public class MainMenu : MonoBehaviour
         StartCoroutine(StartGameRoutine(code, menuMessage));
     }
 
+    // 1. GET  /info  -> is the room open, how many entries are left
+    // 2. rooms with an entry limit: the student presses the button a second time to confirm
+    // 3. POST /start -> uses up one entry and returns the questions, then the game scene loads
     private IEnumerator StartGameRoutine(string code, TextMeshProUGUI messageLabel)
     {
         busy = true;
-        SetMessage(messageLabel, "Zindana giriliyor...", false);
+        string roomPath = "/api/rooms/" + UnityWebRequest.EscapeURL(code);
 
-        bool canStart = false;
-        string path = "/api/rooms/" + UnityWebRequest.EscapeURL(code) + "/questions";
+        bool confirmed = pendingConfirmCode == code && Time.unscaledTime < pendingConfirmUntil;
+        pendingConfirmCode = null;
 
-        yield return StartCoroutine(SendRequest("GET", path, null, null, (status, body) =>
+        if (!confirmed)
         {
-            if (status == 200)
+            SetMessage(messageLabel, "Oda kontrol ediliyor...", false);
+            AttemptInfo info = null;
+
+            yield return StartCoroutine(SendRequest("GET", roomPath + "/info", null, GameSession.Token, (status, body) =>
             {
-                RoomData room = JsonUtility.FromJson<RoomData>(body);
-                if (room != null && room.questions != null && room.questions.Length > 0)
+                if (status == 200) info = JsonUtility.FromJson<AttemptInfo>(body);
+                else ShowRoomError(status, body, messageLabel);
+            }));
+
+            if (info == null)
+            {
+                busy = false;
+                yield break;
+            }
+
+            if (info.max_attempts > 0)
+            {
+                if (info.attempts_left <= 0)
                 {
-                    canStart = true;
+                    SetMessage(messageLabel, "Bu odaya giriş hakkın doldu (" + info.max_attempts + "/" + info.max_attempts + ").", true);
                 }
                 else
                 {
-                    SetMessage(messageLabel, "Bu odada henüz soru hazırlanmamış.", true);
+                    pendingConfirmCode = code;
+                    pendingConfirmUntil = Time.unscaledTime + 20f;
+                    SetMessage(messageLabel,
+                        "Bu odaya " + info.max_attempts + " giriş hakkın var, " + info.attempts_used + " tanesini kullandın.\n" +
+                        "Girersen 1 hakkın düşer, oyundan çıksan da geri gelmez. Onaylamak için butona tekrar bas.", false);
                 }
+                busy = false;
+                yield break;
             }
-            else if (status == 403)
-            {
-                SetMessage(messageLabel, RoomClosedMessage(body), true);
-            }
-            else if (status == 404)
-            {
-                SetMessage(messageLabel, "Oda bulunamadı. Kodu kontrol ediniz.", true);
-            }
-            else if (status == 0)
-            {
-                SetMessage(messageLabel, "Sunucuya ulaşılamadı.", true);
-            }
-            else
-            {
-                SetMessage(messageLabel, ExtractError(body, "Odaya katılınamadı."), true);
-            }
+        }
+
+        SetMessage(messageLabel, "Zindana giriliyor...", false);
+        string startBody = null;
+        bool needNickname = false;
+
+        yield return StartCoroutine(SendRequest("POST", roomPath + "/start", "{}", GameSession.Token, (status, body) =>
+        {
+            if (status == 201) startBody = body;
+            else if (status == 428) needNickname = true;
+            else ShowRoomError(status, body, messageLabel);
         }));
 
         busy = false;
 
-        if (canStart)
+        if (needNickname)
         {
+            ShowNicknamePanel(true);
+            yield break;
+        }
+
+        if (startBody != null)
+        {
+            AttemptInfo attempt = JsonUtility.FromJson<AttemptInfo>(startBody);
             GameSession.RoomCode = code;
+            GameSession.PreloadedRoomJson = startBody;
+            GameSession.AttemptId = attempt.attempt_id;
+            GameSession.MaxAttempts = attempt.max_attempts;
+            GameSession.AttemptsLeft = attempt.attempts_left;
             GameSession.LastResult = null;
             SceneManager.LoadScene(gameSceneName);
+        }
+    }
+
+    private void ShowRoomError(long status, string body, TextMeshProUGUI messageLabel)
+    {
+        if (status == 403)
+        {
+            SetMessage(messageLabel, RoomClosedMessage(body), true); // closed room or no entries left
+        }
+        else if (status == 404)
+        {
+            SetMessage(messageLabel, "Oda bulunamadı. Kodu kontrol ediniz.", true);
+        }
+        else if (status == 0)
+        {
+            SetMessage(messageLabel, "Sunucuya ulaşılamadı.", true);
+        }
+        else
+        {
+            SetMessage(messageLabel, ExtractError(body, "Odaya katılınamadı."), true);
         }
     }
 
@@ -504,7 +591,7 @@ public class MainMenu : MonoBehaviour
     private void EnterLobby()
     {
         GameSession.GameResult result = GameSession.LastResult;
-        welcomeLabel.text = "Hoş Geldin, " + GameSession.PlayerName;
+        welcomeLabel.text = "Hoş Geldin, " + DisplayName;
         if (!string.IsNullOrEmpty(result.RoomCode)) roomCodeInput.text = result.RoomCode;
 
         resultTitle.text = result.Won
@@ -518,6 +605,7 @@ public class MainMenu : MonoBehaviour
             "   ·   Süre: " + time +
             "\n<size=80%><color=#5F4432>Hatalı deneme: " + result.FailedAttempts +
             "   ·   İpucu: " + result.HintsUsed +
+            (result.MaxAttempts > 0 ? "   ·   Kalan giriş hakkın: " + Mathf.Max(result.AttemptsLeft, 0) + "/" + result.MaxAttempts : "") +
             (result.Saved ? "" : "   ·   <color=#8B261D>Sonuç kaydedilemedi</color>") + "</color></size>";
 
         resultBoard.text = string.IsNullOrEmpty(result.RoomCode)
@@ -546,7 +634,9 @@ public class MainMenu : MonoBehaviour
                 {
                     LeaderboardResponse response = JsonUtility.FromJson<LeaderboardResponse>(body);
                     string count = response.player_count > 0 ? "  <size=75%><color=#6A4A32>(" + response.player_count + " oyuncu)</color></size>" : "";
-                    resultBoard.text = "<b>ODA " + code + " SIRALAMASI</b>" + count + "\n" + BuildLeaderboardText(response.entries, 7);
+                    resultBoard.text = "<b>ODA " + code + " SIRALAMASI</b>" + count +
+                        "  <size=75%><color=#6A4A32>· herkesin en iyi skoru</color></size>\n" +
+                        BuildLeaderboardText(response.entries, 7);
                 }
                 else if (status == 0)
                 {
@@ -569,7 +659,74 @@ public class MainMenu : MonoBehaviour
             LeaveLobby();
             return;
         }
+        if (result.MaxAttempts > 0 && result.AttemptsLeft == 0)
+        {
+            SetMessage(resultMessage, "Bu odaya giriş hakkın doldu.", true);
+            return;
+        }
         StartCoroutine(StartGameRoutine(result.RoomCode, resultMessage));
+    }
+
+    // ------------------------------------------------------------ Takma ad
+
+    // required = the student has no nickname yet and must pick one before playing
+    private void ShowNicknamePanel(bool required)
+    {
+        nicknameRequired = required;
+        nicknameInput.text = GameSession.Nickname;
+        nicknameBackLabel.text = required ? "ÇIKIŞ YAP" : "GERİ DÖN";
+        SetMessage(nicknameMessage, required ? "Oynamaya başlamadan önce bir takma ad seç." : "", false);
+        ShowPanel(nicknamePanel);
+    }
+
+    private void SaveNickname()
+    {
+        if (busy) return;
+        string nickname = nicknameInput.text.Trim();
+        if (nickname.Length < 3 || nickname.Length > 16)
+        {
+            SetMessage(nicknameMessage, "Takma ad 3-16 karakter olmalı.", true);
+            return;
+        }
+        StartCoroutine(SaveNicknameRoutine(nickname));
+    }
+
+    private IEnumerator SaveNicknameRoutine(string nickname)
+    {
+        busy = true;
+        SetMessage(nicknameMessage, "Kaydediliyor...", false);
+        string json = JsonUtility.ToJson(new NicknameRequest { nickname = nickname });
+        bool saved = false;
+
+        yield return StartCoroutine(SendRequest("PATCH", "/api/students/me", json, GameSession.Token, (status, body) =>
+        {
+            if (status == 200)
+            {
+                GameSession.Nickname = JsonUtility.FromJson<MeResponse>(body).student.nickname;
+                saved = true;
+            }
+            else if (status == 0)
+            {
+                SetMessage(nicknameMessage, "Sunucuya ulaşılamadı.", true);
+            }
+            else
+            {
+                SetMessage(nicknameMessage, ExtractError(body, "Takma ad kaydedilemedi."), true);
+            }
+        }));
+
+        busy = false;
+        if (saved)
+        {
+            ShowMenu();
+            SetMessage(menuMessage, "Takma adın kaydedildi: " + GameSession.Nickname, false);
+        }
+    }
+
+    private void NicknameBack()
+    {
+        if (nicknameRequired) LogOut();
+        else ShowMenu();
     }
 
     private void LeaveLobby()
@@ -639,6 +796,7 @@ public class MainMenu : MonoBehaviour
         menuPanel.SetActive(target == menuPanel);
         leaderboardPanel.SetActive(target == leaderboardPanel);
         resultPanel.SetActive(target == resultPanel);
+        nicknamePanel.SetActive(target == nicknamePanel);
 
         if (target != resultPanel && lobbyRefreshRoutine != null)
         {
@@ -705,6 +863,7 @@ public class MainMenu : MonoBehaviour
         BuildMenuPanel();
         BuildLeaderboardPanel();
         BuildResultPanel();
+        BuildNicknamePanel();
     }
 
     // ÇİZDİĞİN PLANA GÖRE BİREBİR HİZALANMIŞ GİRİŞ PANELİ (440px Simetrik Kutular)
@@ -809,7 +968,37 @@ public class MainMenu : MonoBehaviour
 
         CreateRibbonButton(panel, "LABİRENTE GİR", StartGame, ribbonButtonHeight + 16f);
         CreateRibbonButton(panel, "SIRALAMA", ShowLeaderboard);
+        CreateRibbonButton(panel, "TAKMA ADIM", () => ShowNicknamePanel(false));
         CreateRibbonButton(panel, "ÇIKIŞ YAP", LogOut);
+    }
+
+    private void BuildNicknamePanel()
+    {
+        nicknamePanel = CreateLandscapePanel("NicknamePanel", out Transform panel);
+
+        TextMeshProUGUI title = CreateLabel(panel, "TAKMA AD", 36, TextAlignmentOptions.Center, HeaderMaroonColor, FontStyles.Bold);
+        SetPreferredHeight(title.gameObject, 44);
+
+        TextMeshProUGUI info = CreateLabel(panel,
+            "Sıralamada gerçek adın yerine takma adın görünür.\nÖğretmenin ikisini de görür. 3-16 karakter.",
+            22, TextAlignmentOptions.Center, InkColor);
+        SetPreferredHeight(info.gameObject, 62);
+
+        GameObject row = CreateCenteredRow(panel, 58);
+        nicknameInput = CreateInput(row.transform, "Takma Adın", TMP_InputField.ContentType.Standard);
+        nicknameInput.characterLimit = 16;
+        nicknameInput.onSubmit.AddListener(_ => SaveNickname());
+        LayoutElement inputEl = nicknameInput.GetComponent<LayoutElement>();
+        inputEl.preferredWidth = 440;
+        inputEl.flexibleWidth = 0;
+        inputEl.preferredHeight = 48;
+        CenterInputText(nicknameInput);
+
+        nicknameMessage = CreateMessageLabel(panel);
+
+        CreateRibbonButton(panel, "KAYDET", SaveNickname, ribbonButtonHeight);
+        Button back = CreateRibbonButton(panel, "GERİ DÖN", NicknameBack);
+        nicknameBackLabel = back.GetComponentInChildren<TextMeshProUGUI>();
     }
 
     private void BuildLeaderboardPanel()
@@ -818,6 +1007,7 @@ public class MainMenu : MonoBehaviour
 
         leaderboardTitle = CreateLabel(panel, "SIRALAMA", 36, TextAlignmentOptions.Center, HeaderMaroonColor, FontStyles.Bold);
         leaderboardBody = CreateLabel(panel, "", 23, TextAlignmentOptions.Left, InkColor);
+        leaderboardBody.margin = new Vector4(36, 0, 36, 0); // keep the first column off the frame
 
         CreateRibbonButton(panel, "GERİ DÖN", () => ShowPanel(menuPanel));
     }
@@ -833,7 +1023,8 @@ public class MainMenu : MonoBehaviour
         resultSummary = CreateLabel(panel, "", 24, TextAlignmentOptions.Center, InkColor);
         SetPreferredHeight(resultSummary.gameObject, 62);
 
-        resultBoard = CreateLabel(panel, "", 21, TextAlignmentOptions.TopLeft, InkColor);
+        resultBoard = CreateLabel(panel, "", 22, TextAlignmentOptions.TopLeft, InkColor);
+        resultBoard.margin = new Vector4(36, 0, 36, 0); // keep the first column off the frame
         SetMinHeight(resultBoard.gameObject, 300);
 
         resultMessage = CreateMessageLabel(panel);

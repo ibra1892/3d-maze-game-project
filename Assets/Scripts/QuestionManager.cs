@@ -170,6 +170,17 @@ public class QuestionManager : MonoBehaviour
 
     private IEnumerator JoinRoomRoutine(string roomCode, System.Action<bool, string> onDone)
     {
+        // Entered from the menu: the menu already started the entry and received the questions.
+        if (!string.IsNullOrEmpty(GameSession.PreloadedRoomJson) && roomCode == GameSession.RoomCode)
+        {
+            string json = GameSession.PreloadedRoomJson;
+            GameSession.PreloadedRoomJson = ""; // one entry = one game
+            ApplyRoom(JsonUtility.FromJson<RoomData>(json), onDone);
+            yield break;
+        }
+
+        // Scene started directly in the editor (testing): load the questions without an entry.
+        // This only works for rooms without an entry limit.
         string url = serverUrl + "/api/rooms/" + UnityWebRequest.EscapeURL(roomCode) + "/questions";
 
         using (UnityWebRequest request = UnityWebRequest.Get(url))
@@ -179,42 +190,7 @@ public class QuestionManager : MonoBehaviour
 
             if (request.result == UnityWebRequest.Result.Success)
             {
-                RoomData room = JsonUtility.FromJson<RoomData>(request.downloadHandler.text);
-
-                if (room == null || room.questions == null || room.questions.Length == 0)
-                {
-                    onDone?.Invoke(false, "Bu odada henüz soru yok.");
-                    yield break;
-                }
-
-                RoomCode = room.room_code;
-                DurationMinutes = room.duration_minutes;
-
-                remainingQuestions.Clear();
-                assignedDoorQuestions.Clear();
-                remainingQuestions.AddRange(room.questions);
-                totalDoorCount = remainingQuestions.Count;
-                openedDoorCount = 0;
-                isRoomReady = true;
-                Time.timeScale = 1;
-
-                if (GameResultManager.Instance != null)
-                {
-                    if (room.duration_minutes > 0)
-                    {
-                        GameResultManager.Instance.SetTotalTime(room.duration_minutes * 60f);
-                    }
-
-                    foreach (var q in room.questions)
-                    {
-                        GameResultManager.Instance.RegisterQuestion(ParseDifficulty(q.difficulty));
-                    }
-                }
-
-                if (scoreBarFill != null) scoreBarFill.fillAmount = 0f;
-                UpdateScoreUI();
-
-                onDone?.Invoke(true, null);
+                ApplyRoom(JsonUtility.FromJson<RoomData>(request.downloadHandler.text), onDone);
             }
             else if (request.responseCode == 404)
             {
@@ -229,6 +205,44 @@ public class QuestionManager : MonoBehaviour
                 onDone?.Invoke(false, "Sunucuya ulaşılamadı.");
             }
         }
+    }
+
+    private void ApplyRoom(RoomData room, System.Action<bool, string> onDone)
+    {
+        if (room == null || room.questions == null || room.questions.Length == 0)
+        {
+            onDone?.Invoke(false, "Bu odada henüz soru yok.");
+            return;
+        }
+
+        RoomCode = room.room_code;
+        DurationMinutes = room.duration_minutes;
+
+        remainingQuestions.Clear();
+        assignedDoorQuestions.Clear();
+        remainingQuestions.AddRange(room.questions);
+        totalDoorCount = remainingQuestions.Count;
+        openedDoorCount = 0;
+        isRoomReady = true;
+        Time.timeScale = 1;
+
+        if (GameResultManager.Instance != null)
+        {
+            if (room.duration_minutes > 0)
+            {
+                GameResultManager.Instance.SetTotalTime(room.duration_minutes * 60f);
+            }
+
+            foreach (var q in room.questions)
+            {
+                GameResultManager.Instance.RegisterQuestion(ParseDifficulty(q.difficulty));
+            }
+        }
+
+        if (scoreBarFill != null) scoreBarFill.fillAmount = 0f;
+        UpdateScoreUI();
+
+        onDone?.Invoke(true, null);
     }
 
     // --- QUESTION FLOW ---
