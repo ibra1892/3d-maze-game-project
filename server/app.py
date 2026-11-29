@@ -510,6 +510,29 @@ def add_question(room_code):
     return jsonify({"question": result.data[0]}), 201
 
 
+@app.patch("/api/rooms/<room_code>/questions/<int:question_id>")
+@require_teacher
+def update_question(room_code, question_id):
+    room = get_owned_room(room_code)
+    if not room:
+        return error("Oda bulunamadı.", 404)
+    try:
+        question = parse_question(request.get_json(silent=True) or {})
+    except ValueError as exc:
+        return error(str(exc))
+    result = (
+        db.table("questions")
+        .update(question)
+        .eq("id", question_id)
+        .eq("room_code", room["room_code"])
+        .execute()
+    )
+    if not result.data:
+        return error("Soru bulunamadı.", 404)
+    _question_cache.pop(question_id, None)  # the game must see the new answer right away
+    return jsonify({"question": result.data[0]})
+
+
 @app.delete("/api/rooms/<room_code>/questions/<int:question_id>")
 @require_teacher
 def delete_question(room_code, question_id):

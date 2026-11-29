@@ -69,6 +69,10 @@
   .questions .text { margin: 0; font-weight: 600; }
   .questions .text .chip { margin-right: 8px; vertical-align: 2px; }
   .questions .detail { margin: 0; grid-column: 1; color: var(--ink-muted); font-size: .93rem; }
+  .questions .question-actions { display: flex; gap: 8px; align-self: start; }
+  .questions li.editing { display: block; }
+  .questions .answers { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 4px; }
+  .answer { padding: 1px 10px; border-radius: 4px; background: rgba(255, 250, 238, 0.8); border: 1px solid var(--line); color: var(--ink); font-size: .9rem; }
 
   /* AI drafts */
   .drafts { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 14px; }
@@ -524,12 +528,50 @@
       ...questions.map((q) =>
         el("li", {},
           el("p", { class: "text" }, el("span", { class: `chip ${q.difficulty}` }, DIFFICULTY_NAMES[q.difficulty] || q.difficulty), q.question_text),
-          el("button", { class: "btn danger small", type: "button", onclick: () => deleteQuestion(q.id) }, "Sil"),
-          el("p", { class: "detail" }, `Cevap: ${q.correct_answer.split("|").join(" veya ")}`),
+          el("div", { class: "question-actions" },
+            el("button", { class: "btn secondary small", type: "button", onclick: (event) => editQuestion(event.target.closest("li"), q) }, "Düzenle"),
+            el("button", { class: "btn danger small", type: "button", onclick: () => deleteQuestion(q.id) }, "Sil")
+          ),
+          el("p", { class: "detail answers" },
+            q.correct_answer.includes("|") ? "Kabul edilen cevaplar:" : "Cevap:",
+            ...q.correct_answer.split("|").map((answer) => el("span", { class: "answer" }, answer.trim()))
+          ),
           q.hint ? el("p", { class: "detail" }, `İpucu: ${q.hint}`) : null
         )
       )
     );
+  }
+
+  // Replaces a saved question with the same form the AI drafts use; saving updates it in place.
+  function editQuestion(li, q) {
+    const form = draftItem({
+      question_text: q.question_text,
+      correct_answer: q.correct_answer.split("|").map((a) => a.trim()).join(", "),
+      hint: q.hint || "",
+      difficulty: q.difficulty,
+    });
+    const buttons = form.querySelector(".draft-actions");
+    buttons.replaceChildren(
+      el("button", { class: "btn secondary small", type: "button", onclick: () => loadQuestions() }, "Vazgeç"),
+      el("button", { class: "btn small", type: "button", onclick: async () => {
+        const question = form.read();
+        if (!question.question_text || !question.correct_answer) {
+          setMessage("#question-message", "Soru ve doğru cevap boş olamaz.", true);
+          return;
+        }
+        try {
+          await api(`/api/rooms/${selectedCode}/questions/${q.id}`, { method: "PATCH", body: JSON.stringify(question) });
+          setMessage("#question-message", "Soru güncellendi.");
+          await loadQuestions();
+        } catch (err) {
+          setMessage("#question-message", err.message, true);
+        }
+      } }, "Kaydet")
+    );
+    li.className = "editing";
+    li.replaceChildren(...form.childNodes);
+    li.read = form.read;
+    li.querySelector("textarea").focus();
   }
 
   async function deleteQuestion(id) {

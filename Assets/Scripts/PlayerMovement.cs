@@ -41,6 +41,11 @@ public class PlayerMovement : MonoBehaviour
     [HideInInspector] public float Stamina;
     [HideInInspector] public bool  canMove = true;
 
+    // What the character actually did this frame (read by FootstepController)
+    public bool IsMoving  { get; private set; }
+    public bool IsRunning { get; private set; }
+    public bool IsCrouchingNow => isCrouching;
+
     // ═══════════════════════════════════════════════════════
     //  PRIVATE
     // ═══════════════════════════════════════════════════════
@@ -103,6 +108,8 @@ public class PlayerMovement : MonoBehaviour
     // ═══════════════════════════════════════════════════════
     void Move()
     {
+        IsMoving = false;
+        IsRunning = false;
         if (!canMove) return;
 
         float h = Input.GetAxis("Horizontal");
@@ -125,6 +132,8 @@ public class PlayerMovement : MonoBehaviour
             bool  canRun = Input.GetKey(KeyCode.LeftShift) && Stamina > 0f && !isCrouching;
             float speed  = isCrouching ? crouchSpeed : (canRun ? runSpeed : walkSpeed);
             controller.Move(moveDir * speed * Time.deltaTime);
+            IsMoving = true;
+            IsRunning = canRun;
 
             float animSpeed = canRun ? 1f : 0.5f;
             float dampTime = isCrouching ? 0.3f : 0.1f;

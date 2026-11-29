@@ -5,8 +5,17 @@ public class AudioManager : MonoBehaviour
     public static AudioManager Instance;
 
     [Header("Karakter Sesleri")]
-    public AudioClip footstepWalk;
-    public AudioClip footstepRun;
+    [Tooltip("Kısa tek adım sesleri. Boş bırakılırsa Resources/Footsteps klasöründekiler kullanılır.")]
+    public AudioClip[] footstepSteps;
+    [Range(0f, 1f)] public float walkStepVolume = 0.45f;
+    [Range(0f, 1f)] public float runStepVolume = 0.75f;
+    [Range(0f, 1f)] public float crouchStepVolume = 0.25f;
+
+    // Eski uzun kayıtlar artık kullanılmıyor (sahnedeki atamalar bozulmasın diye alanlar duruyor)
+    [HideInInspector] public AudioClip footstepWalk;
+    [HideInInspector] public AudioClip footstepRun;
+
+    private int lastStepIndex = -1;
 
     [Header("Kapı / Soru Sesleri")]
     public AudioClip doorOpen;
@@ -29,6 +38,15 @@ public class AudioManager : MonoBehaviour
         footstepSource = gameObject.AddComponent<AudioSource>();
         footstepSource.playOnAwake = false;
         footstepSource.loop = false;
+
+        if (footstepSteps == null || footstepSteps.Length == 0)
+        {
+            footstepSteps = Resources.LoadAll<AudioClip>("Footsteps");
+        }
+        if (footstepSteps.Length == 0)
+        {
+            Debug.LogWarning("[AudioManager] Adım sesi bulunamadı (Assets/Resources/Footsteps).");
+        }
     }
 
     // Oyun durduğunda (soru veya ipucu açıkken) çalan ayak sesini anında susturur
@@ -56,19 +74,19 @@ public class AudioManager : MonoBehaviour
         sfxSource.Play();
     }
 
-    public void PlayFootstep(bool isRunning)
+    // Tek bir adım sesi çalar. Aynı sesi art arda çalmaz ve perdeyi biraz değiştirir ki adımlar tekdüze durmasın.
+    public void PlayFootstep(bool isRunning, bool isCrouching = false)
     {
-        // Panel açıkken veya oyun duraklatıldığında yeni ayak sesi çalınmasını engeller
-        if (Time.timeScale == 0) return;
+        // Panel açıkken veya oyun duraklatıldığında adım sesi çalınmaz
+        if (Time.timeScale == 0 || footstepSource == null || footstepSteps == null || footstepSteps.Length == 0) return;
 
-        if (footstepSource == null) return;
-        AudioClip clip = isRunning ? footstepRun : footstepWalk;
-        if (clip == null || footstepSource.isPlaying) return;
+        int index = Random.Range(0, footstepSteps.Length);
+        if (footstepSteps.Length > 1 && index == lastStepIndex) index = (index + 1) % footstepSteps.Length;
+        lastStepIndex = index;
 
-        footstepSource.Stop();
-        footstepSource.clip = clip;
-        footstepSource.volume = isRunning ? 0.8f : 0.5f;
-        footstepSource.Play();
+        float volume = isCrouching ? crouchStepVolume : (isRunning ? runStepVolume : walkStepVolume);
+        footstepSource.pitch = Random.Range(0.93f, 1.07f) * (isRunning ? 1.05f : 1f);
+        footstepSource.PlayOneShot(footstepSteps[index], volume);
     }
 
     public void StopFootstep()
