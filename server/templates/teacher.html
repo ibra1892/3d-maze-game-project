@@ -5,10 +5,14 @@
 {% block head %}
 <style>
   .layout {
-    display: grid; grid-template-columns: 300px 1fr; gap: 24px; align-items: start;
+    display: grid; grid-template-columns: 290px 1fr; gap: 24px; align-items: start;
     max-width: 1160px; margin: 28px auto; padding: 0 16px;
   }
-  @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } }
+  aside { position: sticky; top: 20px; }
+  @media (max-width: 820px) {
+    .layout { grid-template-columns: 1fr; }
+    aside { position: static; }
+  }
 
   /* Sign-in: Clerk's form fills our own parchment card (Clerk uses a fixed width by default) */
   #sign-in, #sign-in .cl-rootBox, #sign-in .cl-cardBox, #sign-in .cl-card, #sign-in .cl-main, #sign-in .cl-form {
@@ -19,23 +23,45 @@
   }
   #sign-in .cl-card { padding: 0 !important; }
 
-  /* Room list */
-  .room-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  /* Sidebar & room list */
+  .sidebar-panel { padding: 18px; }
+  .sidebar-top { display: grid; gap: 14px; margin-bottom: 14px; }
+  .sidebar-title {
+    display: flex; align-items: center; justify-content: space-between;
+    margin: 0; padding-bottom: 6px; border-bottom: 1px solid var(--line-soft);
+    font-family: "MedievalSharp", cursive; font-size: 1.25rem; color: var(--maroon);
+  }
+  .sidebar-count {
+    font-family: system-ui, sans-serif; font-size: .78rem; font-weight: 700;
+    color: var(--ink-muted); background: rgba(139, 90, 43, 0.12);
+    padding: 2px 8px; border-radius: 99px;
+  }
+
+  .room-list {
+    list-style: none; margin: 0; padding: 0; display: grid; gap: 8px;
+    max-height: calc(100vh - 240px); overflow-y: auto; padding-right: 2px;
+  }
   .room-list button {
-    width: 100%; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px;
+    width: 100%; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 8px;
     padding: 10px 12px; text-align: left; cursor: pointer;
     background: rgba(255, 250, 238, 0.55); border: 1px solid var(--line); border-radius: 6px;
-    transition: background .15s, border-color .15s;
+    transition: background .15s, border-color .15s, transform .08s;
   }
-  .room-list button:hover { background: rgba(255, 250, 238, 0.85); border-color: var(--gold); }
-  .room-list button[aria-current="true"] { background: #F3DE9C; border-color: var(--gold-dark); box-shadow: inset 0 0 0 1px var(--gold-dark); }
-  .room-list .code { font-family: "MedievalSharp", cursive; font-size: 1.2rem; letter-spacing: .12em; }
-  .room-list .when { grid-column: 1 / -1; font-size: .82rem; color: var(--ink-muted); }
+  .room-list button:hover { background: rgba(255, 250, 238, 0.9); border-color: var(--gold); }
+  .room-list button[aria-current="true"] {
+    background: #F3DE9C; border-color: var(--gold-dark);
+    box-shadow: inset 0 0 0 1px var(--gold-dark);
+  }
+  .room-list .code { font-family: "MedievalSharp", cursive; font-size: 1.18rem; letter-spacing: .12em; }
+  .room-list .when {
+    grid-column: 1 / -1; font-size: .8rem; color: var(--ink-muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 
-  /* Status chips: same shape everywhere */
+  /* Status chips */
   .chip {
     display: inline-block; padding: 1px 10px; border-radius: 99px; border: 1px solid;
-    font-size: .78rem; font-weight: 700; letter-spacing: .3px; white-space: nowrap;
+    font-size: .76rem; font-weight: 700; letter-spacing: .3px; white-space: nowrap;
   }
   .chip.open { background: #D9EAD5; color: #1E4F18; border-color: #7FA878; }
   .chip.not_started { background: #E6E0F2; color: #3D2C66; border-color: #9A8BC4; }
@@ -47,56 +73,166 @@
   /* Room header */
   .key-tag {
     display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
-    padding: 18px 24px; margin-bottom: 22px; border-radius: var(--radius);
+    padding: 18px 24px; margin-bottom: 16px; border-radius: var(--radius);
     background: linear-gradient(135deg, #ECC765 0%, #D4AF37 45%, #9E7418 100%);
     border: 2px solid var(--gold-dark); color: #1A0E06;
     box-shadow: 0 8px 25px rgba(0, 0, 0, 0.7), inset 0 0 15px rgba(255, 255, 255, 0.35);
   }
   .key-tag .code {
-    font-family: "MedievalSharp", cursive; font-size: 2.7rem; letter-spacing: .18em; line-height: 1;
+    font-family: "MedievalSharp", cursive; font-size: 2.5rem; letter-spacing: .16em; line-height: 1;
     text-shadow: 1px 1px 0 rgba(255, 255, 255, 0.5);
   }
-  .key-tag .meta { margin: 0; display: grid; gap: 2px; font-weight: 600; color: #2C170A; }
-  .key-tag .meta .chip { justify-self: start; }
-  .key-tag .btn { margin-left: auto; background: rgba(255, 250, 238, 0.65); }
+  .key-tag .meta { margin: 0; display: grid; gap: 3px; font-weight: 600; color: #2C170A; font-size: .95rem; }
+  .key-tag .meta-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .key-tag .meta-window { font-size: .86rem; opacity: .88; }
+  .key-tag .btn { margin-left: auto; background: rgba(255, 250, 238, 0.72); }
 
-  .notice { margin: 0 0 14px; padding: 10px 14px; border-radius: 6px; background: rgba(255, 250, 238, 0.6); border-left: 4px solid var(--gold-dark); font-size: .93rem; }
+  /* Tabs */
+  .tabs {
+    display: flex; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 16px; padding: 6px;
+    background: rgba(18, 12, 8, 0.78);
+    border: 1px solid rgba(212, 175, 55, 0.45);
+    border-radius: var(--radius);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  }
+  .tab-btn {
+    flex: 1; min-width: 110px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: 40px; padding: 6px 14px;
+    border: 1px solid transparent; border-radius: 6px;
+    background: transparent; color: #DFC793;
+    font-family: "MedievalSharp", cursive; font-size: 1.05rem; letter-spacing: .4px;
+    cursor: pointer; transition: background .15s, color .15s, border-color .15s;
+  }
+  .tab-btn:hover { background: rgba(212, 175, 55, 0.14); color: var(--gold-bright); }
+  .tab-btn[aria-selected="true"] {
+    background: linear-gradient(180deg, #F0CF72 0%, #D4AF37 55%, #A97F1E 100%);
+    border-color: var(--gold-dark); color: #1A0E06;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  }
+  .tab-badge {
+    font-family: system-ui, sans-serif; font-size: .75rem; font-weight: 700;
+    padding: 1px 7px; border-radius: 99px;
+    background: rgba(255, 255, 255, 0.14); color: inherit;
+  }
+  .tab-btn[aria-selected="true"] .tab-badge { background: rgba(26, 14, 6, 0.16); }
 
-  /* Questions */
+  /* Questions toolbar & collapsible drawers */
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--line-soft);
+  }
+  .toolbar h2 { margin: 0; padding: 0; border: 0; }
+  .toolbar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn.toggle-active {
+    background: var(--maroon); border-color: #4D0E0E; color: #FFF6E8; box-shadow: none;
+  }
+  .btn.toggle-active:hover { background: var(--maroon-hover); color: #FFF6E8; filter: none; }
+
+  .drawer {
+    margin: 0 0 18px; padding: 18px;
+    border-radius: 6px;
+    background: rgba(255, 250, 238, 0.65);
+    border: 1px solid #C2A478;
+    border-left: 4px solid var(--gold-dark);
+  }
+  .drawer-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 12px;
+  }
+  .drawer-head h3 {
+    margin: 0; font-family: "MedievalSharp", cursive; font-size: 1.15rem; color: var(--maroon);
+  }
+
+  .notice {
+    margin: 0 0 14px; padding: 10px 14px; border-radius: 6px;
+    background: rgba(255, 250, 238, 0.65); border-left: 4px solid var(--gold-dark); font-size: .93rem;
+  }
+
+  /* Questions list */
   .questions { list-style: none; margin: 0; padding: 0; }
   .questions li { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 14px 0; border-top: 1px dashed #C2A478; }
-  .questions li:first-child { border-top: 0; padding-top: 0; }
+  .questions li:first-child { border-top: 0; padding-top: 4px; }
   .questions .text { margin: 0; font-weight: 600; }
   .questions .text .chip { margin-right: 8px; vertical-align: 2px; }
   .questions .detail { margin: 0; grid-column: 1; color: var(--ink-muted); font-size: .93rem; }
   .questions .question-actions { display: flex; gap: 8px; align-self: start; }
   .questions li.editing { display: block; }
   .questions .answers { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 4px; }
-  .answer { padding: 1px 10px; border-radius: 4px; background: rgba(255, 250, 238, 0.8); border: 1px solid var(--line); color: var(--ink); font-size: .9rem; }
+  .answer {
+    padding: 1px 10px; border-radius: 4px;
+    background: rgba(255, 250, 238, 0.85); border: 1px solid var(--line);
+    color: var(--ink); font-size: .9rem;
+  }
 
   /* AI drafts */
-  .drafts { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 14px; }
-  .drafts li { padding: 14px; border: 1px dashed #A8875C; border-radius: 6px; background: rgba(255, 250, 238, 0.45); }
+  .drafts { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
+  .drafts li { padding: 14px; border: 1px dashed #A8875C; border-radius: 6px; background: rgba(255, 250, 238, 0.65); }
   .drafts .field { margin-bottom: 10px; }
   .drafts textarea { min-height: 64px; }
   .draft-actions { display: flex; gap: 8px; justify-content: flex-end; }
-  .loading { display: inline-block; width: 16px; height: 16px; border: 3px solid rgba(110, 73, 9, 0.25); border-top-color: var(--gold-dark); border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -3px; margin-right: 8px; }
+  .loading {
+    display: inline-block; width: 16px; height: 16px;
+    border: 3px solid rgba(110, 73, 9, 0.25); border-top-color: var(--gold-dark);
+    border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -3px; margin-right: 8px;
+  }
   @keyframes spin { to { transform: rotate(360deg); } }
   .nick { display: block; font-size: .82rem; color: var(--ink-muted); }
 
-  /* Results */
+  /* Results table */
   .table-wrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; }
-  th { font-family: "MedievalSharp", cursive; font-weight: normal; font-size: 1.02rem; text-align: left; padding: 8px 10px; color: var(--maroon); border-bottom: 2px solid #C89F38; white-space: nowrap; }
+  th {
+    font-family: "MedievalSharp", cursive; font-weight: normal; font-size: 1.02rem;
+    text-align: left; padding: 8px 10px; color: var(--maroon);
+    border-bottom: 2px solid #C89F38; white-space: nowrap;
+  }
   td { padding: 8px 10px; border-bottom: 1px solid #CFC0A3; white-space: nowrap; }
   tr:hover td { background: rgba(139, 90, 43, 0.08); }
+
+  /* Danger zone inside Settings tab */
+  .danger-zone {
+    margin-top: 24px; padding: 16px 18px; border-radius: 6px;
+    border: 1px dashed rgba(125, 26, 18, 0.45);
+    background: rgba(125, 26, 18, 0.06);
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+  .danger-zone h3 {
+    margin: 0 0 4px; font-family: "MedievalSharp", cursive; font-size: 1.1rem; color: var(--maroon);
+  }
+  .danger-zone p { margin: 0; font-size: .9rem; color: var(--ink-muted); }
+
+  /* Empty state (no rooms yet) */
+  .empty-state { text-align: center; padding: 42px 24px; }
+  .empty-state h2 { border: 0; padding: 0; margin-bottom: 8px; }
+  .empty-state p { margin: 0 0 18px; color: var(--ink-muted); }
+
+  /* Modal (Yeni Oda Kur) */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 100;
+    display: flex; align-items: center; justify-content: center; padding: 16px;
+    background: rgba(10, 6, 4, 0.74); backdrop-filter: blur(4px);
+  }
+  .modal-card { width: 100%; max-width: 460px; max-height: 92vh; overflow-y: auto; }
+  .modal-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-bottom: 14px; padding-bottom: 6px; border-bottom: 1px solid var(--line-soft);
+  }
+  .modal-head h2 { margin: 0; padding: 0; border: 0; }
+  .icon-close {
+    width: 34px; height: 34px; border-radius: 6px; border: 1px solid var(--line);
+    background: rgba(255, 250, 238, 0.6); color: var(--ink); font-size: 1.25rem; line-height: 1;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .icon-close:hover { background: rgba(139, 90, 43, 0.16); color: var(--maroon); }
 </style>
 {% endblock %}
 
 {% block topbar_right %}<div id="user-button"></div>{% endblock %}
 
 {% block content %}
-  <!-- Signed out: straight to the teacher sign-in, no role question -->
+  <!-- Signed out -->
   <div id="signed-out" class="center-page" hidden>
     <section class="panel">
       <h2>Öğretmen Girişi</h2>
@@ -105,31 +241,235 @@
     </section>
   </div>
 
+  <!-- Signed in -->
   <div id="signed-in" class="layout" hidden>
     <aside>
-      <section class="panel">
-        <h2>Yeni Oda Kur</h2>
-        <div class="row">
-          <div class="field">
-            <label for="duration">Süre (dk)</label>
-            <input id="duration" type="number" min="1" max="180" value="15">
+      <section class="panel sidebar-panel">
+        <div class="sidebar-top">
+          <button id="open-create-modal" class="btn block" type="button">+ Yeni Oda Kur</button>
+          <div class="sidebar-title">
+            <span>Odalarınız</span>
+            <span id="room-count-badge" class="sidebar-count">0</span>
           </div>
-          <div class="field">
-            <label for="question-count">Soru Sayısı</label>
-            <input id="question-count" type="number" min="1" max="20" value="5">
+        </div>
+        <ul id="room-list" class="room-list"></ul>
+        <p id="no-rooms" class="empty" hidden>Henüz oda yok. Yukarıdan ilk odanızı kurun.</p>
+      </section>
+    </aside>
+
+    <div>
+      <!-- Empty state when there are no rooms -->
+      <section id="empty-state" class="panel empty-state" hidden>
+        <h2>Henüz Odanız Yok</h2>
+        <p>Bir oda kurup sorularınızı ekleyin, ardından 6 haneli oda kodunu öğrencilerinizle paylaşın.</p>
+        <button id="empty-create-btn" class="btn" type="button">+ İlk Odanı Kur</button>
+      </section>
+
+      <!-- Selected room -->
+      <section id="room-detail" hidden>
+        <div class="key-tag">
+          <span id="room-code" class="code"></span>
+          <div class="meta">
+            <div class="meta-top">
+              <span id="room-status" class="chip"></span>
+              <span id="room-summary"></span>
+            </div>
+            <span id="room-window" class="meta-window"></span>
           </div>
+          <button id="copy-code" class="btn" type="button">Kodu Kopyala</button>
+        </div>
+
+        <nav class="tabs" role="tablist" aria-label="Oda bölümleri">
+          <button class="tab-btn" type="button" role="tab" data-tab="questions" aria-selected="true" aria-controls="tab-questions">
+            Sorular <span id="tab-questions-count" class="tab-badge">0/0</span>
+          </button>
+          <button class="tab-btn" type="button" role="tab" data-tab="scores" aria-selected="false" aria-controls="tab-scores">
+            Sonuçlar <span id="tab-scores-count" class="tab-badge">0</span>
+          </button>
+          <button class="tab-btn" type="button" role="tab" data-tab="settings" aria-selected="false" aria-controls="tab-settings">
+            Ayarlar
+          </button>
+        </nav>
+
+        <!-- TAB 1: SORULAR -->
+        <section id="tab-questions" class="panel" role="tabpanel">
+          <div class="toolbar">
+            <h2 id="questions-title">Sorular</h2>
+            <div class="toolbar-actions">
+              <button id="toggle-manual" class="btn small" type="button" aria-expanded="false">+ Soru Ekle</button>
+              <button id="toggle-pdf" class="btn secondary small" type="button" aria-expanded="false">PDF'ten Üret</button>
+            </div>
+          </div>
+
+          <p id="room-full" class="notice" hidden>Bu oda doldu. Yeni soru eklemek için aşağıdan bir soruyu silebilirsiniz.</p>
+
+          <!-- Collapsible: Manual Question -->
+          <div id="manual-box" class="drawer" hidden>
+            <div class="drawer-head">
+              <h3>Yeni Soru Ekle</h3>
+              <button id="close-manual" class="icon-close" type="button" aria-label="Kapat">×</button>
+            </div>
+            <form id="question-form" novalidate>
+              <div class="field">
+                <label for="question_text">Soru</label>
+                <textarea id="question_text" name="question_text" required placeholder="Soruyu buraya yazın..."></textarea>
+              </div>
+              <div class="row">
+                <div class="field">
+                  <label for="correct_answer">Doğru Cevap</label>
+                  <input id="correct_answer" name="correct_answer" required placeholder="örn: Ankara, ankara ili">
+                  <p class="helper">Birden fazla cevabı virgülle ayırın. Ondalık sayıda nokta kullanın (3.14).</p>
+                </div>
+                <div class="field">
+                  <label for="difficulty">Zorluk</label>
+                  <select id="difficulty" name="difficulty">
+                    <option value="easy">Kolay</option>
+                    <option value="medium" selected>Orta</option>
+                    <option value="hard">Zor</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="hint">İpucu <span style="font-weight:400; color:var(--ink-muted)">(isteğe bağlı)</span></label>
+                <input id="hint" name="hint" placeholder="Öğrenci takılırsa göreceği ipucu">
+              </div>
+              <div class="actions">
+                <button class="btn" type="submit">Soruyu Kaydet</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Collapsible: PDF Question Generator -->
+          <div id="pdf-box" class="drawer" hidden>
+            <div class="drawer-head">
+              <h3>PDF'ten Soru Üret</h3>
+              <button id="close-pdf" class="icon-close" type="button" aria-label="Kapat">×</button>
+            </div>
+            <p class="lead" style="margin-bottom:14px; font-size:.93rem;">
+              Ders notunu yükleyin, yapay zeka taslak sorular hazırlasın. Siz onaylayana kadar odaya eklenmez.
+            </p>
+            <div class="field">
+              <label for="ai-pdf">PDF Dosyası</label>
+              <input id="ai-pdf" type="file" accept="application/pdf,.pdf">
+              <p class="helper">En fazla 15 MB.</p>
+            </div>
+            <div class="row">
+              <div class="field">
+                <label for="ai-count">Soru Sayısı</label>
+                <input id="ai-count" type="number" min="1" max="20" value="1">
+                <p class="helper" id="ai-free"></p>
+              </div>
+              <div class="field">
+                <label for="ai-note">Not <span style="font-weight:400; color:var(--ink-muted)">(isteğe bağlı)</span></label>
+                <input id="ai-note" maxlength="500" placeholder="örn: Sadece 3. ünite, kolay sorular">
+              </div>
+            </div>
+            <button id="ai-generate" class="btn" type="button">Soruları Üret</button>
+            <p id="ai-message" class="message" role="status"></p>
+            <div id="ai-drafts-box" hidden>
+              <div class="panel-head" style="margin-top:18px">
+                <h2 style="font-size:1.12rem; margin-bottom:0; border:0;">Taslak Sorular</h2>
+                <button id="ai-save-all" class="btn small" type="button">Hepsini Kaydet</button>
+              </div>
+              <ul id="ai-drafts" class="drafts"></ul>
+            </div>
+          </div>
+
+          <p id="question-message" class="message" role="status" style="margin-bottom:12px"></p>
+          <p id="partial-notice" class="notice" hidden></p>
+          <ul id="question-list" class="questions"></ul>
+          <p id="no-questions" class="empty" hidden>Henüz soru yok. Yukarıdan manuel ekleyebilir veya PDF'ten üretebilirsiniz.</p>
+        </section>
+
+        <!-- TAB 2: SONUÇLAR -->
+        <section id="tab-scores" class="panel" role="tabpanel" hidden>
+          <div class="panel-head">
+            <h2>Sonuçlar</h2>
+            <button id="refresh-scores" class="btn secondary small" type="button">Yenile</button>
+          </div>
+          <div class="table-wrap">
+            <table id="score-table" hidden>
+              <thead>
+                <tr>
+                  <th>Öğrenci</th><th>Giriş</th><th>Skor</th><th>Çözülen</th><th>Hatalı</th><th>İpucu</th><th>Süre</th><th>Durum</th><th>Bitirme</th>
+                </tr>
+              </thead>
+              <tbody id="score-list"></tbody>
+            </table>
+          </div>
+          <p id="no-scores" class="empty" hidden>Bu odada henüz oyunu bitiren öğrenci yok.</p>
+        </section>
+
+        <!-- TAB 3: AYARLAR -->
+        <section id="tab-settings" class="panel" role="tabpanel" hidden>
+          <h2>Oda Ayarları</h2>
+          <div class="field">
+            <label for="edit-attempts">Giriş Hakkı</label>
+            <select id="edit-attempts">
+              <option value="1">1 kez (sınav)</option>
+              <option value="2">2 kez</option>
+              <option value="3">3 kez</option>
+              <option value="5">5 kez</option>
+              <option value="">Sınırsız (çalışma)</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="field">
+              <label for="edit-starts">Açılış</label>
+              <input id="edit-starts" type="datetime-local">
+            </div>
+            <div class="field">
+              <label for="edit-ends">Kapanış</label>
+              <input id="edit-ends" type="datetime-local">
+            </div>
+          </div>
+          <div class="actions">
+            <button id="save-window" class="btn" type="button">Ayarları Kaydet</button>
+            <button id="close-now" class="btn secondary" type="button">Odayı Şimdi Kapat</button>
+          </div>
+          <p id="window-message" class="message" role="status"></p>
+
+          <div class="danger-zone">
+            <div>
+              <h3>Odayı Sil</h3>
+              <p>Oda silinince tüm soruları ve öğrenci sonuçları kalıcı olarak silinir.</p>
+            </div>
+            <button id="delete-room" class="btn danger" type="button">Bu Odayı Sil</button>
+          </div>
+        </section>
+      </section>
+    </div>
+  </div>
+
+  <!-- Modal: Yeni Oda Kur -->
+  <div id="create-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="create-modal-title">
+    <section class="panel modal-card">
+      <div class="modal-head">
+        <h2 id="create-modal-title">Yeni Oda Kur</h2>
+        <button id="close-create-modal" class="icon-close" type="button" aria-label="Kapat">×</button>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="duration">Süre (dk)</label>
+          <input id="duration" type="number" min="1" max="180" value="15">
         </div>
         <div class="field">
-          <label for="new-attempts">Giriş Hakkı</label>
-          <select id="new-attempts">
-            <option value="1">1 kez</option>
-            <option value="2">2 kez</option>
-            <option value="3">3 kez</option>
-            <option value="5">5 kez</option>
-            <option value="" selected>Sınırsız</option>
-          </select>
-          <p class="helper">Bir öğrencinin bu odaya en fazla kaç kez girebileceği.</p>
+          <label for="question-count">Soru Sayısı</label>
+          <input id="question-count" type="number" min="1" max="20" value="5">
         </div>
+      </div>
+      <div class="field">
+        <label for="new-attempts">Giriş Hakkı</label>
+        <select id="new-attempts">
+          <option value="1">1 kez</option>
+          <option value="2">2 kez</option>
+          <option value="3">3 kez</option>
+          <option value="5">5 kez</option>
+          <option value="" selected>Sınırsız</option>
+        </select>
+        <p class="helper">Bir öğrencinin bu odaya en fazla kaç kez girebileceği.</p>
+      </div>
+      <div class="row">
         <div class="field">
           <label for="new-starts">Açılış</label>
           <input id="new-starts" type="datetime-local">
@@ -137,151 +477,14 @@
         <div class="field">
           <label for="new-ends">Kapanış</label>
           <input id="new-ends" type="datetime-local">
-          <p class="helper">Öğrenciler oyuna sadece bu aralıkta girebilir.</p>
         </div>
-        <button id="create-room" class="btn block" type="button">Oda Kur</button>
-        <p id="create-message" class="message" role="status"></p>
-      </section>
-
-      <section class="panel">
-        <h2>Odalarınız</h2>
-        <ul id="room-list" class="room-list"></ul>
-        <p id="no-rooms" class="empty" hidden>Henüz oda yok. Yukarıdan bir oda kurun.</p>
-      </section>
-    </aside>
-
-    <section id="room-detail" hidden>
-      <div class="key-tag">
-        <span id="room-code" class="code"></span>
-        <div class="meta">
-          <span id="room-status" class="chip"></span>
-          <span id="room-summary"></span>
-          <span id="room-window"></span>
-        </div>
-        <button id="copy-code" class="btn" type="button">Kodu Kopyala</button>
       </div>
-
-      <section class="panel">
-        <h2>Oda Ayarları</h2>
-        <div class="field">
-          <label for="edit-attempts">Giriş Hakkı</label>
-          <select id="edit-attempts">
-            <option value="1">1 kez (sınav)</option>
-            <option value="2">2 kez</option>
-            <option value="3">3 kez</option>
-            <option value="5">5 kez</option>
-            <option value="">Sınırsız (çalışma)</option>
-          </select>
-        </div>
-        <div class="row">
-          <div class="field">
-            <label for="edit-starts">Açılış</label>
-            <input id="edit-starts" type="datetime-local">
-          </div>
-          <div class="field">
-            <label for="edit-ends">Kapanış</label>
-            <input id="edit-ends" type="datetime-local">
-          </div>
-        </div>
-        <div class="actions">
-          <button id="save-window" class="btn" type="button">Ayarları Kaydet</button>
-          <button id="close-now" class="btn secondary" type="button">Odayı Şimdi Kapat</button>
-        </div>
-        <p id="window-message" class="message" role="status"></p>
-      </section>
-
-      <section class="panel">
-        <h2>PDF'ten Soru Üret</h2>
-        <p class="lead" style="margin-bottom:14px">Ders notunu yükleyin, yapay zeka sorular hazırlasın. Sorular siz kaydedene kadar odaya eklenmez; önce kontrol edip düzeltebilirsiniz.</p>
-        <div class="field">
-          <label for="ai-pdf">PDF Dosyası</label>
-          <input id="ai-pdf" type="file" accept="application/pdf,.pdf">
-          <p class="helper">En fazla 15 MB.</p>
-        </div>
-        <div class="row">
-          <div class="field">
-            <label for="ai-count">Soru Sayısı</label>
-            <input id="ai-count" type="number" min="1" max="20" value="1">
-            <p class="helper" id="ai-free"></p>
-          </div>
-          <div class="field">
-            <label for="ai-note">Not <span style="font-weight:400; color:var(--ink-muted)">(isteğe bağlı)</span></label>
-            <input id="ai-note" maxlength="500" placeholder="örn: Sadece 3. ünite, kolay sorular">
-          </div>
-        </div>
-        <button id="ai-generate" class="btn" type="button">Soruları Üret</button>
-        <p id="ai-message" class="message" role="status"></p>
-        <div id="ai-drafts-box" hidden>
-          <div class="panel-head" style="margin-top:18px">
-            <h2 style="font-size:1.15rem">Taslak Sorular</h2>
-            <button id="ai-save-all" class="btn small" type="button">Hepsini Kaydet</button>
-          </div>
-          <ul id="ai-drafts" class="drafts"></ul>
-        </div>
-      </section>
-
-      <section class="panel">
-        <h2>Soru Ekle</h2>
-        <p id="room-full" class="notice" hidden>Bu oda doldu. Yeni soru eklemek için aşağıdan bir soruyu silin.</p>
-        <form id="question-form" novalidate>
-          <div class="field">
-            <label for="question_text">Soru</label>
-            <textarea id="question_text" name="question_text" required placeholder="Soruyu buraya yazın..."></textarea>
-          </div>
-          <div class="row">
-            <div class="field">
-              <label for="correct_answer">Doğru Cevap</label>
-              <input id="correct_answer" name="correct_answer" required placeholder="örn: Ankara, ankara ili">
-              <p class="helper">Birden fazla cevabı virgülle ayırın. Ondalık sayıda nokta kullanın (3.14).</p>
-            </div>
-            <div class="field">
-              <label for="difficulty">Zorluk</label>
-              <select id="difficulty" name="difficulty">
-                <option value="easy">Kolay</option>
-                <option value="medium" selected>Orta</option>
-                <option value="hard">Zor</option>
-              </select>
-            </div>
-          </div>
-          <div class="field">
-            <label for="hint">İpucu <span style="font-weight:400; color:var(--ink-muted)">(isteğe bağlı)</span></label>
-            <input id="hint" name="hint" placeholder="Öğrenci takılırsa göreceği ipucu">
-          </div>
-          <button class="btn" type="submit">Soruyu Kaydet</button>
-        </form>
-        <p id="question-message" class="message" role="status"></p>
-      </section>
-
-      <section class="panel">
-        <h2 id="questions-title">Sorular</h2>
-        <p id="partial-notice" class="notice" hidden></p>
-        <ul id="question-list" class="questions"></ul>
-        <p id="no-questions" class="empty" hidden>Henüz soru yok. Öğrenciler bu odaya soru eklenene kadar giremez.</p>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head">
-          <h2>Sonuçlar</h2>
-          <button id="refresh-scores" class="btn secondary small" type="button">Yenile</button>
-        </div>
-        <div class="table-wrap">
-          <table id="score-table" hidden>
-            <thead>
-              <tr>
-                <th>Öğrenci</th><th>Giriş</th><th>Skor</th><th>Çözülen</th><th>Hatalı</th><th>İpucu</th><th>Süre</th><th>Durum</th><th>Bitirme</th>
-              </tr>
-            </thead>
-            <tbody id="score-list"></tbody>
-          </table>
-        </div>
-        <p id="no-scores" class="empty" hidden>Bu odada henüz oyunu bitiren öğrenci yok.</p>
-      </section>
-
-      <section class="panel">
-        <h2>Odayı Sil</h2>
-        <p class="empty" style="margin-bottom:12px">Oda silinince soruları ve bütün öğrenci sonuçları kalıcı olarak silinir.</p>
-        <button id="delete-room" class="btn danger" type="button">Bu Odayı Sil</button>
-      </section>
+      <p class="helper" style="margin:-6px 0 14px;">Öğrenciler oyuna sadece bu aralıkta girebilir.</p>
+      <div class="actions">
+        <button id="create-room" class="btn" type="button" style="flex:1">Oda Kur</button>
+        <button id="cancel-create-modal" class="btn secondary" type="button">Vazgeç</button>
+      </div>
+      <p id="create-message" class="message" role="status"></p>
     </section>
   </div>
 {% endblock %}
@@ -323,7 +526,7 @@
     return body;
   }
 
-  // ---------- time helpers (inputs use the teacher's own time zone, the server stores UTC)
+  // ---------- time helpers
 
   const pad = (n) => String(n).padStart(2, "0");
   function toInputValue(date) {
@@ -342,7 +545,7 @@
     return "open";
   }
   function windowText(room) {
-    if (!room.starts_at || !room.ends_at) return "Açılış/kapanış zamanı yok (her zaman açık)";
+    if (!room.starts_at || !room.ends_at) return "Her zaman açık";
     return `${formatTime(room.starts_at)} – ${formatTime(room.ends_at)}`;
   }
 
@@ -350,20 +553,78 @@
     const start = new Date();
     start.setSeconds(0, 0);
     const end = new Date(start);
-    end.setHours(23, 59, 0, 0);                              // open until the end of today ...
-    if (end - start < 60 * 60 * 1000) end.setDate(end.getDate() + 1); // ... or tomorrow if today is almost over
+    end.setHours(23, 59, 0, 0);
+    if (end - start < 60 * 60 * 1000) end.setDate(end.getDate() + 1);
     $("#new-starts").value = toInputValue(start);
     $("#new-ends").value = toInputValue(end);
   }
 
-  // ---------- state
+  // ---------- state & UI controls (tabs, drawers, modal)
 
   let rooms = [];
   let selectedCode = null;
   let signedInShown = null;
   let signInMounted = false;
+  let freeSlots = 0;
+  let activeTab = "questions";
+  let creatorMode = null; // null | "manual" | "pdf"
 
   const selectedRoom = () => rooms.find((room) => room.room_code === selectedCode);
+
+  function switchTab(tabName) {
+    activeTab = tabName;
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.setAttribute("aria-selected", String(btn.dataset.tab === tabName));
+    });
+    $("#tab-questions").hidden = tabName !== "questions";
+    $("#tab-scores").hidden = tabName !== "scores";
+    $("#tab-settings").hidden = tabName !== "settings";
+  }
+
+  function setCreatorMode(mode) {
+    creatorMode = creatorMode === mode ? null : mode;
+    $("#manual-box").hidden = creatorMode !== "manual";
+    $("#pdf-box").hidden = creatorMode !== "pdf";
+
+    $("#toggle-manual").setAttribute("aria-expanded", String(creatorMode === "manual"));
+    $("#toggle-manual").classList.toggle("toggle-active", creatorMode === "manual");
+    $("#toggle-pdf").setAttribute("aria-expanded", String(creatorMode === "pdf"));
+    $("#toggle-pdf").classList.toggle("toggle-active", creatorMode === "pdf");
+
+    if (creatorMode === "manual") $("#question_text").focus();
+  }
+
+  function openCreateModal() {
+    resetNewRoomTimes();
+    setMessage("#create-message", "");
+    $("#create-modal").hidden = false;
+    $("#duration").focus();
+  }
+
+  function closeCreateModal() {
+    $("#create-modal").hidden = true;
+  }
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+  $("#toggle-manual").addEventListener("click", () => setCreatorMode("manual"));
+  $("#toggle-pdf").addEventListener("click", () => setCreatorMode("pdf"));
+  $("#close-manual").addEventListener("click", () => setCreatorMode(null));
+  $("#close-pdf").addEventListener("click", () => setCreatorMode(null));
+
+  $("#open-create-modal").addEventListener("click", openCreateModal);
+  $("#empty-create-btn").addEventListener("click", openCreateModal);
+  $("#close-create-modal").addEventListener("click", closeCreateModal);
+  $("#cancel-create-modal").addEventListener("click", closeCreateModal);
+  $("#create-modal").addEventListener("click", (event) => {
+    if (event.target === $("#create-modal")) closeCreateModal();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("#create-modal").hidden) closeCreateModal();
+  });
+
+  // ---------- Clerk auth
 
   async function initApp() {
     await Clerk.load({
@@ -441,18 +702,27 @@
   async function loadRooms() {
     rooms = (await api("/api/rooms")).rooms;
     renderRoomList();
-    if (rooms.length && !selectedRoom()) await selectRoom(rooms[0].room_code);
+    if (rooms.length && !selectedRoom()) {
+      await selectRoom(rooms[0].room_code);
+    } else if (!rooms.length) {
+      $("#room-detail").hidden = true;
+      $("#empty-state").hidden = false;
+    }
   }
 
   function renderRoomList() {
+    $("#room-count-badge").textContent = String(rooms.length);
     $("#no-rooms").hidden = rooms.length > 0;
     $("#room-list").replaceChildren(
       ...rooms.map((room) => {
         const status = roomStatus(room);
+        const qInfo = room.added_question_count != null
+          ? `${room.added_question_count}/${room.question_count} soru`
+          : `${room.question_count} soru`;
         const button = el("button", { type: "button", onclick: () => selectRoom(room.room_code) },
           el("span", { class: "code" }, room.room_code),
           el("span", { class: `chip ${status}` }, STATUS_NAMES[status]),
-          el("span", { class: "when" }, windowText(room))
+          el("span", { class: "when" }, `${qInfo} · ${windowText(room)}`)
         );
         if (room.room_code === selectedCode) button.setAttribute("aria-current", "true");
         return el("li", {}, button);
@@ -466,13 +736,14 @@
     $("#room-status").className = `chip ${status}`;
     $("#room-status").textContent = STATUS_NAMES[status];
     const attempts = room.max_attempts ? `${room.max_attempts} giriş hakkı` : "sınırsız giriş";
-    $("#room-summary").textContent = `${room.duration_minutes} dk oyun · ${questionCount} / ${room.question_count} soru · ${attempts}`;
+    $("#room-summary").textContent = `${room.duration_minutes} dk · ${questionCount}/${room.question_count} soru · ${attempts}`;
     $("#room-window").textContent = windowText(room);
+    $("#tab-questions-count").textContent = `${questionCount}/${room.question_count}`;
     $("#close-now").disabled = status === "ended";
     if (!fillInputs) return;
     const select = $("#edit-attempts");
     const value = room.max_attempts ? String(room.max_attempts) : "";
-    if (![...select.options].some((o) => o.value === value)) select.add(new Option(`${value} kez`, value)); // a value set elsewhere
+    if (![...select.options].some((o) => o.value === value)) select.add(new Option(`${value} kez`, value));
     select.value = value;
     if (room.starts_at && room.ends_at) {
       $("#edit-starts").value = toInputValue(new Date(room.starts_at));
@@ -486,8 +757,10 @@
   async function selectRoom(code) {
     selectedCode = code;
     renderRoomList();
+    $("#empty-state").hidden = true;
     $("#room-detail").hidden = false;
     ["#window-message", "#question-message", "#ai-message"].forEach((id) => setMessage(id, ""));
+    setCreatorMode(null);
     clearDrafts();
     await Promise.all([loadQuestions(), loadScores()]);
   }
@@ -501,7 +774,7 @@
   async function loadQuestions() {
     const code = selectedCode;
     const { room, questions } = await api(`/api/teacher/rooms/${code}`);
-    if (code !== selectedCode) return; // another room was picked meanwhile
+    if (code !== selectedCode) return;
     replaceRoom(room);
     renderRoomList();
     renderRoomHeader(room, questions.length);
@@ -514,6 +787,11 @@
     $("#ai-free").textContent = isFull ? "Oda dolu." : `Odada ${free} boş yer var.`;
     $("#ai-generate").disabled = isFull;
     $("#question-form button[type=submit]").disabled = isFull;
+    $("#toggle-manual").disabled = isFull;
+    $("#toggle-pdf").disabled = isFull && !$("#ai-drafts").children.length;
+    if (isFull && creatorMode === "manual") setCreatorMode(null);
+    if (isFull && creatorMode === "pdf" && !$("#ai-drafts").children.length) setCreatorMode(null);
+
     $("#room-full").hidden = !isFull;
     $("#questions-title").textContent = `Sorular (${questions.length} / ${room.question_count})`;
     $("#no-questions").hidden = questions.length > 0;
@@ -542,7 +820,6 @@
     );
   }
 
-  // Replaces a saved question with the same form the AI drafts use; saving updates it in place.
   function editQuestion(li, q) {
     const form = draftItem({
       question_text: q.question_text,
@@ -591,6 +868,7 @@
     const code = selectedCode;
     const { scores } = await api(`/api/rooms/${code}/scores`);
     if (code !== selectedCode) return;
+    $("#tab-scores-count").textContent = String(scores.length);
     $("#no-scores").hidden = scores.length > 0;
     $("#score-table").hidden = scores.length === 0;
     $("#score-list").replaceChildren(
@@ -610,9 +888,7 @@
     );
   }
 
-  // ---------- questions from a PDF (AI drafts, saved only when the teacher says so)
-
-  let freeSlots = 0;
+  // ---------- questions from a PDF
 
   function clearDrafts() {
     $("#ai-drafts").replaceChildren();
@@ -721,7 +997,7 @@
     const items = [...$("#ai-drafts").children];
     let saved = 0;
     for (const item of items) {
-      if (!(await saveDraft(item, false))) break; // stop at the first problem (e.g. the room is full)
+      if (!(await saveDraft(item, false))) break;
       saved++;
     }
     await loadQuestions();
@@ -747,8 +1023,10 @@
       });
       rooms.unshift(room);
       resetNewRoomTimes();
-      setMessage("#create-message", `${room.room_code} kodlu oda kuruldu.`);
+      closeCreateModal();
+      switchTab("questions");
       await selectRoom(room.room_code);
+      setMessage("#question-message", `${room.room_code} kodlu oda kuruldu. Şimdi soru ekleyebilirsiniz.`);
     } catch (err) {
       setMessage("#create-message", err.message, true);
     } finally {
@@ -759,7 +1037,6 @@
   $("#save-window").addEventListener("click", async () => {
     try {
       const changes = { max_attempts: $("#edit-attempts").value ? Number($("#edit-attempts").value) : null };
-      // Older rooms may have no opening times; only send them when at least one is filled in.
       if ($("#edit-starts").value || $("#edit-ends").value) {
         changes.starts_at = fromInputValue($("#edit-starts").value);
         changes.ends_at = fromInputValue($("#edit-ends").value);
@@ -824,19 +1101,22 @@
       rooms = rooms.filter((room) => room.room_code !== code);
       selectedCode = null;
       renderRoomList();
-      if (rooms.length) await selectRoom(rooms[0].room_code);
-      else $("#room-detail").hidden = true;
+      if (rooms.length) {
+        await selectRoom(rooms[0].room_code);
+      } else {
+        $("#room-detail").hidden = true;
+        $("#empty-state").hidden = false;
+      }
     } catch (err) {
       alert(err.message);
     }
   });
 
-  // Status chips change on their own as time passes (e.g. a room opens at 14:00).
   setInterval(() => {
     if (!signedInShown || !rooms.length) return;
     renderRoomList();
     const room = selectedRoom();
-    if (room) renderRoomHeader(room, room.added_question_count ?? 0, false); // keep what the teacher is typing
+    if (room) renderRoomHeader(room, room.added_question_count ?? 0, false);
   }, 30000);
 </script>
 <script
