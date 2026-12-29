@@ -11,7 +11,8 @@ Pipeline
    plus a button click) share a single AI call.
 3. Gemini: rotates over healthy models under one total time budget, with a
    per-call timeout, a local per-minute limiter and error-aware cooldowns
-   (a simple circuit breaker).
+   (a simple circuit breaker). Feedback is sanitised so a wrong-answer reply
+   never leaks the reference answer.
 4. If the AI is unavailable, fall back to a local fuzzy check. If that is still
    inconclusive, return retry=True so the student is not penalised unfairly.
 
@@ -128,7 +129,7 @@ Değerlendirme kuralları:
 
 Geri bildirim (feedback) kuralı:
 - Öğrenciye hitaben Türkçe, en fazla 1 kısa cümle yaz.
-- Cevap yanlışsa referans cevabı ASLA yazma; nerede hata yaptığını kısaca belirt.
+- Cevap yanlışsa referans cevabı, eş anlamlısını, herhangi bir parçasını veya sayısal değerini ASLA yazma; "doğru cevap ... olmalı" gibi ifadeler kullanma. Yalnızca öğrencinin neden yanıldığını belirten kısa ve genel bir yönlendirme ver.
 """.strip()
 
 
@@ -160,6 +161,16 @@ _TR_MAP = str.maketrans("İIıŞşĞğÜüÖöÇç", "iiissgguuoocc")
 _NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:/[-+]?(?:\d+\.?\d*|\.\d+))?")
 _THOUSANDS_RE = re.compile(r"\d{1,3}(?:[.,]\d{3})+")
 _NEGATION_WORDS = {"degil", "not", "hayir", "olmaz", "asla"}  # compared after normalisation
+_LEAK_PHRASES = (
+    "dogrusu",
+    "olmali",
+    "gerekiyordu",
+    "gerekirdi",
+    "yazmaliydin",
+    "yazmalisin",
+    "cevaptir",
+)
+_SAFE_WRONG_FEEDBACK = "Cevabın doğru değil, soruyu tekrar gözden geçirip yeniden dene."
 
 
 def normalize_text(text: str | None) -> str:
@@ -221,6 +232,59 @@ def _contains_whole(student: str, alt: str) -> bool:
     """
     pattern = r"(?<![\w.,/-])" + re.escape(alt) + r"(?![\w/]|[.,]\d)"
     return re.search(pattern, student) is not None
+
+
+def _sanitize_feedback(
+    is_correct: bool,
+    feedback: str,
+    ref_answer: str,
+    question_text: str = "",
+) -> str:
+    """Prevent wrong-answer feedback from leaking the teacher's reference answer."""
+    text = (feedback or "").strip()
+    if is_correct:
+        return text
+    if not text:
+        return _SAFE_WRONG_FEEDBACK
+
+    fb_norm = normalize_text(text)
+
+    # Catch direct reveal phrasing such as "doğru cevap ... olmalı" or "doğrusu ..."
+    if re.search(r"\bdogru cevap\b", fb_norm) or any(phrase in fb_norm for phrase in _LEAK_PHRASES):
+        return _SAFE_WRONG_FEEDBACK
+
+    # Extract any numeric tokens inside the feedback for numeric leak checks
+    fb_nums: list[float] = []
+    for token in re.findall(r"[-+]?(?:\d+[.,]?\d*|\.\d+)(?:/[-+]?(?:\d+[.,]?\d*|\.\d+))?", fb_norm):
+        fb_nums.extend(number_candidates(token))
+
+    q_norm = normalize_text(question_text)
+
+    for alt in (ref_answer or "").split("|"):
+        alt_norm = normalize_text(alt)
+        if not alt_norm:
+            continue
+
+        # 1) Numeric leak check (e.g. reference is 0.5 and feedback mentions 1/2 or 0.5)
+        alt_nums = number_candidates(alt_norm)
+        if alt_nums and fb_nums and _numbers_equal(alt_nums, fb_nums):
+            return _SAFE_WRONG_FEEDBACK
+
+        # 2) Full reference match (substring for len >= 4 catches Turkish suffixes like "Ankaradır")
+        if len(alt_norm) >= 4:
+            if alt_norm in fb_norm:
+                return _SAFE_WRONG_FEEDBACK
+        elif _contains_whole(fb_norm, alt_norm):
+            return _SAFE_WRONG_FEEDBACK
+
+        # 3) Partial leak check for short multi-word answers (e.g. "George Orwell" -> "Orwell")
+        alt_words = alt_norm.split()
+        if 2 <= len(alt_words) <= 3:
+            for word in alt_words:
+                if len(word) >= 5 and word not in q_norm and word in fb_norm:
+                    return _SAFE_WRONG_FEEDBACK
+
+    return text
 
 
 def local_check(student_answer: str, ref_answer: str, allow_fuzzy: bool = False) -> str:
@@ -575,7 +639,14 @@ def evaluate(question_id: int, question_text: str, ref_answer: str, student_answ
             log.warning("[EVALUATE] AI unavailable, using the local fallback: %s", exc)
             return _fallback_result(student_answer, ref_answer)
 
-        payload = {"is_correct": bool(verdict["is_correct"]), "feedback": str(verdict["feedback"] or "").strip()}
+        is_correct = bool(verdict["is_correct"])
+        feedback = _sanitize_feedback(
+            is_correct,
+            str(verdict["feedback"] or ""),
+            ref_answer,
+            question_text,
+        )
+        payload = {"is_correct": is_correct, "feedback": feedback}
         _cache_put(key, payload)
         return _result(payload["is_correct"], payload["feedback"], "ai")
     finally:
