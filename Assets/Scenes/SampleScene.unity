@@ -1721,6 +1721,10 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: ea35f18b9499f354494477e119cf1121, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::AudioManager
+  footstepSteps: []
+  walkStepVolume: 0.45
+  runStepVolume: 0.75
+  crouchStepVolume: 0.25
   footstepWalk: {fileID: 8300000, guid: 3c9df418e5162154ca1b2f71d4bd7e2a, type: 3}
   footstepRun: {fileID: 8300000, guid: d2d3026ab07976a4c9ac53b96f065bc8, type: 3}
   doorOpen: {fileID: 8300000, guid: 96302dc5ccc7247438087d941a30e54f, type: 3}
@@ -11062,6 +11066,8 @@ MonoBehaviour:
   exitMessagePanel: {fileID: 0}
   exitMessageText: {fileID: 0}
   inGameHUD: {fileID: 0}
+  lobbySceneName: MainMenu
+  lobbyAutoContinueSeconds: 15
   failedAttempts: 0
   hintsUsed: 0
   openedDoors: 0
@@ -14591,7 +14597,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 3285137886278300158, guid: c087661121090224798c290fd40d656a, type: 3}
       propertyPath: m_LocalPosition.z
-      value: 0
+      value: 2.5
       objectReference: {fileID: 0}
     - target: {fileID: 3285137886278300158, guid: c087661121090224798c290fd40d656a, type: 3}
       propertyPath: m_LocalRotation.w
@@ -16687,6 +16693,8 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::FootstepController
   walkStepInterval: 0.5
   runStepInterval: 0.3
+  crouchStepInterval: 0.7
+  stopGraceTime: 0.15
 --- !u!1 &1851630457
 GameObject:
   m_ObjectHideFlags: 0
